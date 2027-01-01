@@ -8,7 +8,8 @@
     "completionPopup": true,
     "completionBalloon": true,
     "errorNotifications": true,
-    "popupSeconds": 5
+    "popupSeconds": 5,
+    "mode": "toast"
   },
   "appearance": {
     "popupPosition": "bottom-right"

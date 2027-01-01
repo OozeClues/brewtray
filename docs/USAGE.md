@@ -121,6 +121,7 @@ Stored next to `BrewTray.ps1` (created on first run from defaults). Every key is
 | `notifications.completionPopup` | `true` | Floating popup with the finished image |
 | `notifications.completionBalloon` | `true` | Balloon on completion |
 | `notifications.errorNotifications` | `true` | Warning balloon on job errors |
+| `notifications.mode` | `toast` | `toast` = official Windows notification (image preview + View/Open-folder actions, DND-aware, notification-center history); `card` = the custom popup card (respects the popup/balloon toggles) |
 | `notifications.popupSeconds` | `5` | Popup auto-hide delay in seconds; menu offers 1 / 5 / 15 s or **Stay until dismissed** (`0` = no auto-hide; click the popup to close it) |
 | `appearance.popupPosition` | `bottom-right` | `bottom-right` / `bottom-left` / `top-right` / `top-left` |
 | `appearance.jobWindowBounds` | — | Remembered job-window position/size |

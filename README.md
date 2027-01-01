@@ -32,7 +32,7 @@ onto whatever is running — such scripts are optional integration, not a depend
 ## Features
 
 - Tray icon with live online/offline state + queue tooltip
-- Completion popups with the finished image thumbnail, **View** / **Folder** buttons, and auto-hide (1 / 5 / 15 s) or stay-until-dismissed
+- Completion notifications: **official Windows toast** with inline image preview, **View image** / **Open folder** actions (respects Do Not Disturb, recorded in the notification center) — or the **custom card popup** with View/Folder buttons and auto-hide (1/5/15 s or stay-until-dismissed); switch in Notifications ▸ menu
 - Floating job window — pending / running (inferred) / completed rows; double-click a completed row to open its image; position and visibility persist
 - Balloon notifications (completions, errors, actions) — every one toggleable
 - Menu: Open UI · Start server · Stop server · Configure server · Flush cache · Clear queue · Interrupt · Job window · Change port

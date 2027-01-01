@@ -55,6 +55,7 @@ function Get-DefaultSettings {
             completionBalloon  = $true
             errorNotifications = $true
             popupSeconds       = 5
+            mode               = "toast"
         }
         appearance = [ordered]@{
             popupPosition    = "bottom-right"
@@ -245,7 +246,7 @@ function Show-Popup($imgFile, $label, $sub, $extra) {
 
     $btnView = New-Object System.Windows.Forms.Button
     $btnView.Text = 'View'
-    $btnView.Location = New-Object System.Drawing.Point(10, 340)
+    $btnView.Location = New-Object System.Drawing.Point(10, 362)
     $btnView.Size = New-Object System.Drawing.Size(100, 30)
     $btnView.FlatStyle = [System.Windows.Forms.FlatStyle]::Flat
     $btnView.BackColor = [System.Drawing.Color]::FromArgb(255, 60, 60, 66)
@@ -255,7 +256,7 @@ function Show-Popup($imgFile, $label, $sub, $extra) {
 
     $btnFolder = New-Object System.Windows.Forms.Button
     $btnFolder.Text = 'Folder'
-    $btnFolder.Location = New-Object System.Drawing.Point(118, 340)
+    $btnFolder.Location = New-Object System.Drawing.Point(118, 362)
     $btnFolder.Size = New-Object System.Drawing.Size(100, 30)
     $btnFolder.FlatStyle = [System.Windows.Forms.FlatStyle]::Flat
     $btnFolder.BackColor = [System.Drawing.Color]::FromArgb(255, 60, 60, 66)
@@ -273,10 +274,10 @@ function Show-Popup($imgFile, $label, $sub, $extra) {
     $form.Controls.Add($btnFolder)
 
     $hint = New-Object System.Windows.Forms.Label
-    $hint.Location = New-Object System.Drawing.Point(226, 348)
-    $hint.Size = New-Object System.Drawing.Size(($w - 236), 20)
-    $hint.ForeColor = [System.Drawing.Color]::FromArgb(255, 140, 140, 140)
-    $hint.Font = New-Object System.Drawing.Font('Segoe UI', 8)
+    $hint.Location = New-Object System.Drawing.Point(10, 336)
+    $hint.Size = New-Object System.Drawing.Size(($w - 20), 22)
+    $hint.ForeColor = [System.Drawing.Color]::FromArgb(255, 210, 210, 210)
+    $hint.Font = New-Object System.Drawing.Font('Segoe UI', 9, [System.Drawing.FontStyle]::Bold)
     $hint.Text = 'Click elsewhere to dismiss'
     $form.Controls.Add($hint)
 
@@ -299,6 +300,56 @@ function Show-Popup($imgFile, $label, $sub, $extra) {
     $secs = [int]$script:Settings.notifications.popupSeconds
     $script:PopupExpiresAt = $(if ($secs -gt 0) { (Get-Date).AddSeconds($secs) } else { $null })
     $form.Show()
+}
+
+# ---------- Windows toast notifications ----------
+function Show-CompletionToast($title, $body, $imgFile, $folderDir) {
+    try {
+        [Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime] | Out-Null
+        [Windows.Data.Xml.Dom.XmlDocument, Windows.Data.Xml.Dom.XmlDocument, ContentType = WindowsRuntime] | Out-Null
+        $imgXml = ''
+        $viewArg = ''
+        if ($imgFile -and (Test-Path $imgFile)) {
+            $fwd = ($imgFile -replace '\\', '/') -replace ' ', '%20'
+            $imgXml = "<image placement=`"inline`" src=`"file:///$fwd`" />"
+            $viewArg = "brewtray://view?img=$fwd"
+        }
+        $folderArg = ''
+        if ($folderDir) {
+            $folderArg = 'brewtray://folder?dir=' + (($folderDir -replace '\\', '/') -replace ' ', '%20')
+        }
+        $actions = ''
+        if ($viewArg) { $actions += "<action content=`"View image`" arguments=`"$viewArg`" />" }
+        if ($folderArg) { $actions += "<action content=`"Open folder`" arguments=`"$folderArg`" />" }
+        $xmlText = "<toast duration=`"long`"><visual><binding template=`"ToastGeneric`">$imgXml" +
+            "<text>$([System.Security.SecurityElement]::Escape($title))</text>" +
+            "<text>$([System.Security.SecurityElement]::Escape($body))</text>" +
+            "</binding></visual><actions>$actions</actions></toast>"
+        $xml = New-Object Windows.Data.Xml.Dom.XmlDocument
+        $xml.LoadXml($xmlText)
+        $toast = New-Object Windows.UI.Notifications.ToastNotification($xml)
+        [Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier('BrewTray').Show($toast)
+        Write-Log "toast: shown ($title)"
+        return $true
+    } catch {
+        Write-Log "toast: failed - $($_.Exception.Message)"
+        return $false
+    }
+}
+
+function Register-ToastProtocol {
+    try {
+        $base = 'HKCU:\Software\Classes\brewtray'
+        if (-not (Test-Path $base)) { New-Item -Path $base -Force | Out-Null }
+        Set-ItemProperty -Path $base -Name '(Default)' -Value 'URL:BrewTray notification action'
+        Set-ItemProperty -Path $base -Name 'URL Protocol' -Value ''
+        $cmdKey = "$base\shell\open\command"
+        if (-not (Test-Path $cmdKey)) { New-Item -Path $cmdKey -Force | Out-Null }
+        Set-ItemProperty -Path $cmdKey -Name '(Default)' -Value ('"wscript.exe" "' + $script:ConfigDir + '\toast_handler.vbs" "%1"')
+        Write-Log 'toast protocol: registered'
+    } catch {
+        Write-Log "toast protocol: register failed - $($_.Exception.Message)"
+    }
 }
 
 # ---------- job completion handling ----------
@@ -361,15 +412,39 @@ function Handle-Finished($id) {
     Add-RecentJob $id 'success' "$label $sub".Trim()
     $script:JobPaths[$id] = $viewUrl
     Write-Log "finished: imgs=$($imgs.Count) label='$label' sub='$sub' tmp=$tmp"
-    if ($script:Settings.notifications.completionBalloon) {
-        Show-Balloon "Done: $label $sub $extra"
-        Write-Log "finished: balloon shown"
-    }
-    if ($script:Settings.notifications.completionPopup -and $tmp -and (Test-Path $tmp)) {
-        Show-Popup $tmp $label $sub $extra
-        Write-Log "finished: popup shown"
+    if ([string]$script:Settings.notifications.mode -eq 'toast') {
+        $folder = $null
+        $root = [string]$script:Settings.server.comfyRoot
+        if ($root) {
+            $cand = Join-Path $root "ComfyUI\output\$sub"
+            if (Test-Path $cand) { $folder = $cand }
+        }
+        if (-not $folder -and $tmp) { $folder = Split-Path $tmp }
+        $shown = Show-CompletionToast 'BrewTray - generation complete' "$label $sub $extra".Trim() $tmp $folder
+        if ($shown) {
+            Write-Log 'finished: toast shown'
+        } else {
+            Write-Log 'finished: toast failed - falling back to card/balloon'
+            if ($script:Settings.notifications.completionBalloon) {
+                Show-Balloon "Done: $label $sub $extra"
+                Write-Log 'finished: balloon fallback shown'
+            }
+            if ($script:Settings.notifications.completionPopup -and $tmp -and (Test-Path $tmp)) {
+                Show-Popup $tmp $label $sub $extra
+                Write-Log 'finished: popup fallback shown'
+            }
+        }
     } else {
-        Write-Log "finished: popup skipped (enabled=$($script:Settings.notifications.completionPopup) tmp-ok=$([bool]($tmp -and (Test-Path $tmp))))"
+        if ($script:Settings.notifications.completionBalloon) {
+            Show-Balloon "Done: $label $sub $extra"
+            Write-Log "finished: balloon shown"
+        }
+        if ($script:Settings.notifications.completionPopup -and $tmp -and (Test-Path $tmp)) {
+            Show-Popup $tmp $label $sub $extra
+            Write-Log "finished: popup shown"
+        } else {
+            Write-Log "finished: popup skipped (enabled=$($script:Settings.notifications.completionPopup) tmp-ok=$([bool]($tmp -and (Test-Path $tmp))))"
+        }
     }
 }
 
@@ -797,6 +872,8 @@ if ($SelfTest) {
     exit 1
 }
 
+Register-ToastProtocol
+
 # ---------- tray + menu ----------
 $script:Tray = New-Object System.Windows.Forms.NotifyIcon
 Set-TrayIcon 'offline'
@@ -942,6 +1019,25 @@ $miPopup.Checked = [bool]$script:Settings.notifications.completionPopup
 $miPopup.add_Click({ $script:Settings.notifications.completionPopup = [bool]$miPopup.Checked; Save-Settings })
 $miNotif.DropDownItems.Add($miPopup) | Out-Null
 
+$script:ModeItems = @()
+$miModeToast = New-TI 'Windows toast (DND + notification center)'
+$miModeToast.Tag = 'toast'
+$miModeCard = New-TI 'Custom card popup'
+$miModeCard.Tag = 'card'
+$script:ModeItems = @($miModeToast, $miModeCard)
+foreach ($mi in $script:ModeItems) {
+    $mi.add_Click({
+        param($s, $ev)
+        $script:Settings.notifications.mode = [string]$s.Tag
+        Save-Settings
+        foreach ($x in $script:ModeItems) { $x.Checked = ([string]$x.Tag -eq [string]$s.Tag) }
+    })
+}
+$miModeToast.Checked = ([string]$script:Settings.notifications.mode -ne 'card')
+$miModeCard.Checked = ([string]$script:Settings.notifications.mode -eq 'card')
+$miNotif.DropDownItems.Add($miModeToast) | Out-Null
+$miNotif.DropDownItems.Add($miModeCard) | Out-Null
+$miNotif.DropDownItems.Add((New-Object System.Windows.Forms.ToolStripSeparator)) | Out-Null
 $miBalloon = New-TI 'Completion balloon'
 $miBalloon.CheckOnClick = $true
 $miBalloon.Checked = [bool]$script:Settings.notifications.completionBalloon
