@@ -12,6 +12,14 @@ The name is a double brew: steeping tea and brewing generations. ☕
 2. Double-click **`BrewTray.vbs`** (hidden launch, no console flash).
 3. Done — the tray icon appears; if ComfyUI is running it latches on immediately.
 
+## One-prompt install
+
+Paste this into your AI agent:
+
+> Read https://raw.githubusercontent.com/OozeClues/brewtray/main/docs/AGENT_SETUP.md and set up BrewTray on my machine following that document.
+
+(No agent? Download the latest release zip and run `install.bat`.)
+
 ## Server configuration
 
 BrewTray is standalone — it never requires a particular ComfyUI install layout or

@@ -1,42 +1,83 @@
-# Agent Setup Guide: BrewTray + headless ComfyUI
+# Agent Setup Guide: BrewTray
 
-**Audience:** the AI assistant (or human) performing the setup — e.g., an agent handling a user who followed [LowAngleMuse's Anima OneClick blueprint](https://github.com/LowAngleMuse/anima-oneclick-blueprint) or any similar script-based ComfyUI install.
+**Audience:** the AI assistant (or human) performing the setup — e.g. an agent handling a user of [LowAngleMuse's Anima OneClick blueprint](https://github.com/LowAngleMuse/anima-oneclick-blueprint) or any similar ComfyUI install.
 
-**Goal:** make the existing ComfyUI start/stop scripts run the server **headless** (no console window, no browser tab) and **piggyback BrewTray** — the tray tool opens when the server starts and closes when it stops.
+**Goal:** install **BrewTray** — a zero-dependency Windows system-tray companion for ComfyUI (live job queue, completion card with the finished image, cache controls, themed tray states) — on the user's machine, and optionally wire the user's existing start/stop scripts to run ComfyUI headless with BrewTray piggyback.
 
-**Time:** ~10 minutes. **Risk:** low — all changes are additive and reversible (Step 5).
+**Time:** ~5 minutes. **Risk:** low — everything lands in one folder, nothing is registered system-wide, and uninstall is one switch.
 
 ---
 
-## Ground rules (from the blueprint, still apply)
+## One-prompt install (paste this into your agent)
 
-1. **Inspect before modifying.** Read the user's existing start/stop scripts first; adapt the snippets below to their actual paths and structure rather than blind-replacing.
+> Read https://raw.githubusercontent.com/OozeClues/brewtray/main/docs/AGENT_SETUP.md and set up BrewTray on my machine following that document. My ComfyUI is from LowAngleMuse's blueprint.
+
+The agent then follows the steps below. No agent? Download the latest release zip and run `install.bat` (or double-click `BrewTray.vbs` afterwards).
+
+---
+
+## Step 1 — Get the code
+
+BrewTray needs no git, but git is cleaner if present:
+
+```powershell
+# preferred, if git exists:
+git clone https://github.com/OozeClues/brewtray.git "$env:TEMP\brewtray-setup"
+
+# otherwise (no git required):
+Invoke-WebRequest -UseBasicParsing `
+  -Uri "https://codeload.github.com/OozeClues/brewtray/zip/refs/heads/main" `
+  -OutFile "$env:TEMP\brewtray.zip"
+Expand-Archive "$env:TEMP\brewtray.zip" "$env:TEMP\brewtray-setup" -Force
+# (the zip extracts to a brewtray-main subfolder - use that as the repo root)
+```
+
+## Step 2 — Run the setup script
+
+From the repo root you just fetched:
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File .\tools\agent_setup.ps1
+```
+
+The script is deterministic and idempotent; it prints a plan, installs, configures, launches and verifies, and ends with a parseable **`SETUP OK`** or **`SETUP FAILED: <reason>`** line. Relay that line to the user.
+
+| Switch | Effect |
+|---|---|
+| `-InstallDir <path>` | install location (default: `C:\Utilities\BrewTray` when `C:\Utilities` exists, else `%LOCALAPPDATA%\BrewTray`; no admin needed either way) |
+| `-ComfyRoot <path>` | ComfyUI portable root (auto-detected from common layouts otherwise) |
+| `-Port <int>` | ComfyUI port (default 8188) |
+| `-DryRun` | print the plan, change nothing |
+| `-Doctor` | diagnose the machine (OS, PowerShell, git, install dir, settings parse, tray process, port), change nothing |
+| `-Uninstall` | stop BrewTray and remove the install dir |
+
+What it does, in order: prereq check → detect ComfyUI (port probe + common portable roots) → copy program files, `icons\`, `docs\`, LICENSE, README → **merge** `settings.json` (existing keys are never clobbered; a `settings.json.bak` is kept on first write) → launch the tray hidden → verify the tray process is alive → print `SETUP OK`.
+
+If ComfyUI is not running yet the script says so and continues — BrewTray shows the offline tray state and latches on when the server comes up.
+
+## Step 3 — Verify
+
+1. Tray icon appears in the **notification overflow area** (not necessarily the visible taskbar strip): warm = server reachable, gray = not yet.
+2. Trigger a test generation → on completion a **card popup** shows the finished image with View / Folder buttons and a click-elsewhere-to-dismiss hint (auto-hides per the popup-duration setting).
+3. Optional: `tools\agent_setup.ps1 -Doctor` for a one-screen health report; `brewtray.log` beside the install for details.
+
+---
+
+## Optional — headless ComfyUI + tray piggyback (blueprint integration)
+
+If the user's start/stop scripts currently open a console window and a browser tab, make them headless and have them open/close the tray.
+
+### Ground rules
+
+1. **Inspect before modifying.** Read the user's existing start/stop scripts first; adapt snippets to their actual paths and structure rather than blind-replacing.
 2. **Respect user control.** Ask before overwriting their scripts; keep a backup copy of each file you change (`*.bak`).
 3. **Never hardcode API keys** anywhere.
-4. **Architecture:** BrewTray itself is architecture-neutral (PowerShell). If this is a Windows-on-ARM machine, keep preferring native ARM64 builds for everything else (the blueprint's ARM64 portable, ARM64 Python/torch, etc.) — BrewTray does not change that calculus.
+4. **Architecture:** BrewTray itself is architecture-neutral (PowerShell). On Windows-on-ARM, keep preferring native ARM64 builds for everything else — BrewTray does not change that calculus.
 5. **Adapt paths.** Wherever you see `<AI_ROOT>`, substitute the user's actual install root (the blueprint calls it that; e.g. `D:\AI` or `C:\Utilities`).
-
-## Step 1 — Install BrewTray
-
-1. Copy the BrewTray folder to a stable location — recommended `<AI_ROOT>\BrewTray` (or `C:\Utilities\BrewTray` if that's the user's tools root). Do **not** put it inside the ComfyUI portable folder (updates could overwrite it).
-2. Create `settings.json` next to `BrewTray.ps1` from `settings.example.json`, setting:
-   - `server.url` → the user's ComfyUI address (default `http://127.0.0.1:8188`; change the port only if their setup uses one)
-   - `server.pythonPath` → the Python interpreter their ComfyUI portable uses (e.g. `<AI_ROOT>\ComfyUI\ComfyUI_windows_portable\python_embeded\python.exe`)
-   - `server.startScript` → the path to their start script (only if you keep a Python start script — see Step 2 Option A)
-3. Verify it starts: run `BrewTray.vbs`, confirm the tray icon appears (warm = server reachable, gray = not yet). Exit it again via the menu.
-
-> Note: BrewTray's own **Start** action is configurable independently of these scripts
-> (`server.comfyRoot` / `server.startCommand` in `settings.json`, or the tray's
-> **Configure server…** dialog). The scripts remain the recommended lifecycle owners
-> when you want headless start + tray piggyback, but BrewTray functions without them.
-
-## Step 2 — Make the start script headless + launch the tray
-
-Pick whichever matches the user's setup.
 
 ### Option A — Python start script (blueprint's `start_anima.py` style)
 
-Replace the body of the start script with a headless launcher. Key changes vs. a visible launcher: **no `webbrowser.open`, no new console** (`CREATE_NO_WINDOW`), **output redirected to a log file**, and **tray launch after readiness**.
+Key changes vs. a visible launcher: **no `webbrowser.open`, no new console** (`CREATE_NO_WINDOW`), **output redirected to a log file**, and **tray launch after readiness**.
 
 ```python
 r"""Headless ComfyUI starter + BrewTray piggyback.
@@ -78,7 +119,7 @@ def main():
             except Exception:
                 time.sleep(1)
         else:
-            print(f"ERROR: not up in 180s — check {LOG}")
+            print(f"ERROR: not up in 180s - check {LOG}")
             sys.exit(1)
     # Piggyback: open the tray tool (single-instance guard makes repeats harmless)
     if TRAY_VBS.exists():
@@ -86,17 +127,17 @@ def main():
                          creationflags=CREATE_NO_WINDOW)
         print("BrewTray launched.")
     else:
-        print(f"NOTE: {TRAY_VBS} not found — tray not launched.")
+        print(f"NOTE: {TRAY_VBS} not found - tray not launched.")
 
 if __name__ == "__main__":
     main()
 ```
 
 Notes:
-- The log file replaces the console — tell the user where it is (`comfyui.log`) for diagnostics; it grows over time and can be deleted/rotated freely.
-- If their script previously opened a browser, **remove that** — the whole point is no distraction. The tray's menu item *Open ComfyUI UI* covers on-demand browsing.
+- The log file replaces the console — tell the user where it is (`comfyui.log`); it grows over time and can be deleted/rotated freely.
+- If their script previously opened a browser, **remove that** — the tray's *Open ComfyUI UI* menu item covers on-demand browsing.
 
-### Option B — plain `.bat` launcher (no Python script)
+### Option B — plain `.bat` launcher
 
 ```bat
 @echo off
@@ -112,11 +153,9 @@ start "" wscript.exe "<AI_ROOT>\BrewTray\BrewTray.vbs"
 echo ComfyUI headless + BrewTray running.
 ```
 
-(`start "" /b ... >> log 2>&1` keeps the server attached to no window; the readiness poll avoids launching the tray against a dead server.)
+### Making the stop script close the tray
 
-## Step 3 — Make the stop script close the tray
-
-Whatever their stop mechanism is (Python script, `.bat`, or manual), it must, **after** killing the server, also terminate BrewTray. The robust selector is the command line:
+Whatever their stop mechanism is, after killing the server it must also terminate BrewTray. The robust selector is the command line:
 
 ```powershell
 Get-CimInstance Win32_Process |
@@ -124,24 +163,12 @@ Get-CimInstance Win32_Process |
   ForEach-Object { Stop-Process -Id $_.ProcessId -Force }
 ```
 
-- In a Python stop script: run the above via `subprocess.run(["powershell", "-NoProfile", "-Command", "<snippet>"])` after the server kill (or reuse their existing netstat/taskkill listener-kill for the server, then the snippet for the tray).
-- In a `.bat`: `powershell -NoProfile -Command "<snippet>"` as the last line.
-- Order matters: server first, then tray (the tray's own *Stop ComfyUI server* menu does both in the right order if the user prefers one click).
+Order matters: server first, then tray. (BrewTray's own *Stop ComfyUI server* menu does both in the right order if the user prefers one click.)
 
-## Step 4 — Verify end-to-end
+### Rollback (if needed)
 
-1. Run the (new) start script → ComfyUI answers on the port (`/system_stats` 200), **no browser tab opens**, **no console window** remains, tray icon is **warm**.
-2. Trigger a test generation (their batch tool or any workflow) → on completion: balloon + popup with the thumbnail appear.
-3. Tray menu: *Flush model cache*, *Clear queue*, *Interrupt* each return a confirmation balloon and behave correctly.
-4. Run the (new) stop script → server port closed **and** tray icon gone.
-5. Restart once more → tray latches onto the running server automatically (warm icon, correct queue tooltip).
-6. Confirm `settings.json` survived (toggles changed via the menu persist across restarts).
-
-## Step 5 — Rollback (if needed)
-
-- Restore the `*.bak` copies of the start/stop scripts.
-- Kill BrewTray: the Step 3 snippet, or `Stop-Process` on the `powershell` process running `BrewTray.ps1`.
-- Delete the BrewTray folder if the user no longer wants it. Nothing else on the system depended on it.
+- Restore the `*.bak` copies of any start/stop scripts you changed.
+- `tools\agent_setup.ps1 -Uninstall` removes the install dir and stops the tray. Nothing else on the system depended on it.
 
 ---
 
