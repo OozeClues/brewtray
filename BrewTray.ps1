@@ -170,8 +170,26 @@ $script:PopupImgFile = $null
 $script:PopupExpiresAt = $null
 $script:MiJobWin = $null
 $script:JobMoveDirty = $false
-$script:IconOnline = New-TrayIcon $true
-$script:IconOffline = New-TrayIcon $false
+function Load-TrayIcon($state, $fallbackOnline) {
+    $p = Join-Path $script:ConfigDir "icons\$state.png"
+    if (Test-Path $p) {
+        try {
+            $bmp = New-Object System.Drawing.Bitmap($p)
+            $ico = [System.Drawing.Icon]::FromHandle($bmp.GetHicon())
+            $bmp.Dispose()
+            return $ico
+        } catch {
+            Write-Log "icon: load failed for $state"
+        }
+    }
+    return New-TrayIcon $fallbackOnline
+}
+
+$script:IconOffline = Load-TrayIcon 'offline' $false
+$script:IconOnline = Load-TrayIcon 'online' $true
+$script:IconBusy = Load-TrayIcon 'busy' $true
+$script:DesiredIcon = $null
+$script:AppliedIcon = $null
 
 function Resolve-ServerUrl {
     $configured = [string]$script:Settings.server.url
@@ -375,7 +393,7 @@ function Invoke-Poll {
     if ($null -eq $h) {
         if ($script:Online) {
             $script:Online = $false
-            $script:Tray.Icon = $script:IconOffline
+            Set-TrayIcon 'offline'
             Set-Tooltip 'ComfyUI offline'
             Write-Log "poll: server offline"
         }
@@ -383,7 +401,7 @@ function Invoke-Poll {
     }
     if (-not $script:Online) {
         $script:Online = $true
-        $script:Tray.Icon = $script:IconOnline
+        Set-TrayIcon 'online'
         Write-Log "poll: server online ($($script:ServerUrl))"
     }
     if (-not $script:SeededHistory) {
@@ -439,7 +457,36 @@ function Invoke-Poll {
     Update-JobStats
 }
 
+function Apply-TrayIcon {
+    if (-not $script:Tray) { return }
+    $state = $script:DesiredIcon
+    if ($null -eq $state -or $script:AppliedIcon -eq $state) { return }
+    $script:AppliedIcon = $state
+    $ico = switch ($state) {
+        'offline' { $script:IconOffline }
+        'busy'    { $script:IconBusy }
+        default   { $script:IconOnline }
+    }
+    $script:Tray.Icon = $ico
+    Write-Log "icon: $state"
+}
+
+function Set-TrayIcon($state) {
+    $script:DesiredIcon = $state
+    Apply-TrayIcon
+}
+
+function Update-TrayIcon {
+    $desired = 'offline'
+    if ($script:Online) {
+        $desired = 'online'
+        if ($script:RunningIds.Count -gt 0 -or $script:PendingIds.Count -gt 0) { $desired = 'busy' }
+    }
+    Set-TrayIcon $desired
+}
+
 function Update-TrayState {
+    Update-TrayIcon
     if (-not $script:Tray) { return }
     $port = ([Uri]$script:ServerUrl).Port
     $r = $script:RunningIds.Count
@@ -752,7 +799,7 @@ if ($SelfTest) {
 
 # ---------- tray + menu ----------
 $script:Tray = New-Object System.Windows.Forms.NotifyIcon
-$script:Tray.Icon = $script:IconOffline
+Set-TrayIcon 'offline'
 $script:Tray.Text = 'BrewTray - starting...'
 $script:Tray.Visible = $true
 
@@ -870,11 +917,11 @@ $miPort.add_Click({
         $script:ServerUrl = $script:Settings.server.url
         if (Test-Server $script:ServerUrl) {
             $script:Online = $true
-            $script:Tray.Icon = $script:IconOnline
+            Set-TrayIcon 'online'
             Show-Balloon "Connected to port $p."
         } else {
             $script:Online = $false
-            $script:Tray.Icon = $script:IconOffline
+            Set-TrayIcon 'offline'
             Set-Tooltip 'ComfyUI offline'
             Show-Balloon "No ComfyUI responding on port $p." 'Warning'
         }
@@ -956,9 +1003,9 @@ $script:PollTimer.Start()
 
 if (Resolve-ServerUrl) {
     $script:Online = $true
-    $script:Tray.Icon = $script:IconOnline
+    Set-TrayIcon 'online'
 } else {
-    $script:Tray.Icon = $script:IconOffline
+    Set-TrayIcon 'offline'
     Set-Tooltip 'ComfyUI offline'
 }
 Invoke-Poll
