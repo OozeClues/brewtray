@@ -635,7 +635,7 @@ function Start-ComfyServer {
     if ($root -and (Test-Path $pyExe) -and (Test-Path $mainPy)) {
         $logOut = Join-Path $script:ConfigDir 'comfyui-server.log'
         $logErr = Join-Path $script:ConfigDir 'comfyui-server.err.log'
-        Start-Process -FilePath $pyExe -ArgumentList @($mainPy, '--windows-standalone-build', '--port', "$port") `
+        Start-Process -FilePath $pyExe -ArgumentList @($mainPy, '--windows-standalone-build', '--disable-auto-launch', '--port', "$port") `
             -WorkingDirectory (Split-Path $mainPy) -WindowStyle Hidden `
             -RedirectStandardOutput $logOut -RedirectStandardError $logErr | Out-Null
         Write-Log "start: launched portable ComfyUI from $root (logs: $logOut)"
