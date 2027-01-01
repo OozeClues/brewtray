@@ -1,0 +1,557 @@
+#requires -Version 5.1
+<#
+.SYNOPSIS
+    BrewTray v0.1.0 - a system-tray companion for ComfyUI.
+.DESCRIPTION
+    Zero-dependency tray tool: latches onto a running ComfyUI server (default
+    port or a custom one), watches the job queue, shows completion popups with
+    the finished image, and offers server controls (flush cache, clear queue,
+    interrupt, stop) from the tray menu. Every notification behavior is a
+    toggle in settings.json and persists across restarts.
+.NOTES
+    Requires Windows PowerShell 5.1 (built into Windows). ARM64/x64 native.
+    Launch hidden via BrewTray.vbs, or BrewTray.bat to debug with a console.
+    MIT (c) OozeClues
+#>
+param(
+    [string]$ConfigDir = $PSScriptRoot,
+    [string]$ServerUrl = ""
+)
+
+# ---------- STA guard (WinForms requires an STA thread) ----------
+if ([System.Threading.Thread]::CurrentThread.ApartmentState -ne [System.Threading.ApartmentState]::STA) {
+    Start-Process powershell -ArgumentList @(
+        '-NoProfile', '-ExecutionPolicy', 'Bypass', '-STA', '-WindowStyle', 'Hidden',
+        '-File', "`"$PSCommandPath`""
+    ) -WindowStyle Hidden
+    exit 0
+}
+
+Add-Type -AssemblyName System.Windows.Forms
+Add-Type -AssemblyName System.Drawing
+Add-Type -AssemblyName Microsoft.VisualBasic
+[System.Windows.Forms.Application]::EnableVisualStyles()
+
+# ---------- single instance ----------
+$script:Mutex = New-Object System.Threading.Mutex($false, "Local\BrewTray_SingleInstance_v1")
+if (-not $script:Mutex.WaitOne(0)) { exit 0 }
+
+# ---------- settings ----------
+$script:ConfigDir = $ConfigDir
+$script:SettingsPath = Join-Path $ConfigDir "settings.json"
+
+function Get-DefaultSettings {
+    return [ordered]@{
+        server = [ordered]@{
+            url          = "http://127.0.0.1:8188"
+            pythonPath   = ""
+            startScript  = ""
+        }
+        notifications = [ordered]@{
+            completionPopup    = $true
+            completionBalloon  = $true
+            errorNotifications = $true
+            popupSeconds       = 8
+        }
+        appearance = [ordered]@{
+            popupPosition = "bottom-right"
+        }
+        progress = [ordered]@{
+            jobWindow = $false
+        }
+    }
+}
+
+function Load-Settings {
+    $s = Get-DefaultSettings
+    if ($script:ServerUrl) { $s.server.url = $script:ServerUrl }
+    if (Test-Path $script:SettingsPath) {
+        try {
+            $f = Get-Content $script:SettingsPath -Raw -Encoding UTF8 | ConvertFrom-Json
+            foreach ($sec in @('server', 'notifications', 'appearance', 'progress')) {
+                $prop = $f.PSObject.Properties[$sec]
+                if ($prop) {
+                    foreach ($k in @($s[$sec].Keys)) {
+                        $kp = $prop.Value.PSObject.Properties[$k]
+                        if ($kp) { $s[$sec][$k] = $kp.Value }
+                    }
+                }
+            }
+        } catch { }
+    } else {
+        try { $s | ConvertTo-Json -Depth 8 | Set-Content -Path $script:SettingsPath -Encoding UTF8 } catch { }
+    }
+    return $s
+}
+
+function Save-Settings {
+    try { $script:Settings | ConvertTo-Json -Depth 8 | Set-Content -Path $script:SettingsPath -Encoding UTF8 } catch { }
+}
+
+$script:Settings = Load-Settings
+
+function Write-Log($msg) {
+    try {
+        $logPath = Join-Path $script:ConfigDir "brewtray.log"
+        if ((Test-Path $logPath) -and ((Get-Item $logPath).Length -gt 1MB)) { Remove-Item $logPath -Force }
+        Add-Content -Path $logPath -Value ("{0} {1}" -f (Get-Date -Format 'yyyy-MM-dd HH:mm:ss'), $msg) -Encoding UTF8
+    } catch { }
+}
+Write-Log "start v0.1.0 | config=$script:ConfigDir | server=$($script:Settings.server.url)"
+
+# ---------- HTTP helpers ----------
+function Get-Json($url) {
+    try { return Invoke-RestMethod -Uri $url -Method Get -TimeoutSec 5 -ErrorAction Stop }
+    catch { return $null }
+}
+function Post-Json($url, $body) {
+    try {
+        if ($body) { Invoke-RestMethod -Uri $url -Method Post -Body $body -ContentType 'application/json' -TimeoutSec 5 -ErrorAction Stop | Out-Null }
+        else       { Invoke-RestMethod -Uri $url -Method Post -TimeoutSec 5 -ErrorAction Stop | Out-Null }
+        return $true
+    } catch { return $false }
+}
+function Test-Server($u) { return ($null -ne (Get-Json "$u/queue")) }
+
+# ---------- tray visuals ----------
+function Show-Balloon($msg, [string]$kind = 'Info') {
+    if (-not $script:Tray) { return }
+    $icon = [System.Windows.Forms.ToolTipIcon]::Info
+    if ($kind -eq 'Warning') { $icon = [System.Windows.Forms.ToolTipIcon]::Warning }
+    try { $script:Tray.ShowBalloonTip(2500, 'BrewTray', $msg, $icon) } catch { }
+}
+
+function Set-Tooltip($text) {
+    if (-not $script:Tray) { return }
+    $script:Tray.Text = $text.Substring(0, [Math]::Min(63, $text.Length))
+}
+
+function New-TrayIcon([bool]$online) {
+    $bmp = New-Object System.Drawing.Bitmap(32, 32)
+    $g = [System.Drawing.Graphics]::FromImage($bmp)
+    $g.SmoothingMode = [System.Drawing.Drawing2D.SmoothingMode]::AntiAlias
+    $g.Clear([System.Drawing.Color]::Transparent)
+    if ($online) {
+        $bg  = New-Object System.Drawing.SolidBrush ([System.Drawing.Color]::FromArgb(255, 58, 38, 28))
+        $dot = New-Object System.Drawing.SolidBrush ([System.Drawing.Color]::FromArgb(255, 224, 168, 78))
+    } else {
+        $bg  = New-Object System.Drawing.SolidBrush ([System.Drawing.Color]::FromArgb(255, 96, 96, 96))
+        $dot = New-Object System.Drawing.SolidBrush ([System.Drawing.Color]::FromArgb(255, 190, 190, 190))
+    }
+    $g.FillEllipse($bg, 1, 1, 30, 30)
+    $g.FillEllipse($dot, 7, 21, 5, 5)
+    $g.FillEllipse($dot, 14, 16, 6, 6)
+    $g.FillEllipse($dot, 22, 9, 8, 8)
+    $g.Dispose(); $bg.Dispose(); $dot.Dispose()
+    $ico = [System.Drawing.Icon]::FromHandle($bmp.GetHicon())
+    $bmp.Dispose()
+    return $ico
+}
+
+# ---------- server state ----------
+$script:ServerUrl = $script:Settings.server.url
+$script:Online = $false
+$script:SeededHistory = $false
+$script:SeenHistory = @{}
+$script:IconOnline = New-TrayIcon $true
+$script:IconOffline = New-TrayIcon $false
+
+function Resolve-ServerUrl {
+    $configured = [string]$script:Settings.server.url
+    if (Test-Server $configured) { $script:ServerUrl = $configured; Write-Log "resolve: configured server OK ($configured)"; return $true }
+    $def = 'http://127.0.0.1:8188'
+    if ($configured -ne $def -and (Test-Server $def)) {
+        $script:ServerUrl = $def
+        Write-Log "resolve: configured dead, latched to default ($def)"
+        Show-Balloon "Configured server not responding - latched to default port 8188."
+        return $true
+    }
+    Write-Log "resolve: no server responding (configured=$configured)"
+    return $false
+}
+
+# ---------- completion popup ----------
+function Show-Popup($imgFile, $label, $sub, $extra) {
+    $form = New-Object System.Windows.Forms.Form
+    $form.FormBorderStyle = [System.Windows.Forms.FormBorderStyle]::None
+    $form.StartPosition = [System.Windows.Forms.FormStartPosition]::Manual
+    $form.TopMost = $true
+    $form.ShowInTaskbar = $false
+    $form.BackColor = [System.Drawing.Color]::FromArgb(255, 32, 32, 36)
+    $w = 340; $h = 400
+    $wa = [System.Windows.Forms.Screen]::PrimaryScreen.WorkingArea
+    $pos = [string]$script:Settings.appearance.popupPosition
+    $x = $wa.Right - $w - 16; $y = $wa.Bottom - $h - 16
+    if ($pos -eq 'top-right')    { $x = $wa.Right - $w - 16; $y = $wa.Top + 16 }
+    elseif ($pos -eq 'top-left') { $x = $wa.Left + 16;       $y = $wa.Top + 16 }
+    elseif ($pos -eq 'bottom-left') { $x = $wa.Left + 16;    $y = $wa.Bottom - $h - 16 }
+    $form.Location = New-Object System.Drawing.Point([int]$x, [int]$y)
+    $form.Size = New-Object System.Drawing.Size($w, $h)
+
+    $pb = New-Object System.Windows.Forms.PictureBox
+    $pb.Location = New-Object System.Drawing.Point(10, 10)
+    $pb.Size = New-Object System.Drawing.Size(($w - 20), 280)
+    $pb.SizeMode = [System.Windows.Forms.PictureBoxSizeMode]::Zoom
+    try {
+        $bytes = [System.IO.File]::ReadAllBytes($imgFile)
+        $ms = New-Object System.IO.MemoryStream(,$bytes)
+        $pb.Image = [System.Drawing.Image]::FromStream($ms)
+        Remove-Item $imgFile -Force -ErrorAction SilentlyContinue
+    } catch { }
+    $form.Controls.Add($pb)
+
+    $lbl = New-Object System.Windows.Forms.Label
+    $lbl.Location = New-Object System.Drawing.Point(10, 296)
+    $lbl.Size = New-Object System.Drawing.Size(($w - 20), 56)
+    $lbl.ForeColor = [System.Drawing.Color]::FromArgb(255, 235, 235, 235)
+    $lbl.Font = New-Object System.Drawing.Font('Segoe UI', 9.5, [System.Drawing.FontStyle]::Bold)
+    $lbl.Text = "$label`n$sub $extra"
+    $form.Controls.Add($lbl)
+
+    $hint = New-Object System.Windows.Forms.Label
+    $hint.Location = New-Object System.Drawing.Point(10, 362)
+    $hint.Size = New-Object System.Drawing.Size(($w - 20), 24)
+    $hint.ForeColor = [System.Drawing.Color]::FromArgb(255, 140, 140, 140)
+    $hint.Font = New-Object System.Drawing.Font('Segoe UI', 8)
+    $hint.Text = 'Click anywhere to dismiss'
+    $form.Controls.Add($hint)
+
+    $closeTimer = New-Object System.Windows.Forms.Timer
+    $closeTimer.Interval = [int]$script:Settings.notifications.popupSeconds * 1000
+    $closeTimer.add_Tick({ $closeTimer.Stop(); $form.Close() })
+    $form.add_Click({ $closeTimer.Stop(); $form.Close() })
+    $form.add_Shown({ $closeTimer.Start() })
+    $form.add_FormClosed({ $closeTimer.Dispose(); $form.Dispose() })
+    $form.Show()
+}
+
+# ---------- job completion handling ----------
+function Handle-Finished($id) {
+    $h = Get-Json "$($script:ServerUrl)/history/$id"
+    if ($null -eq $h) { return }
+    $prop = $h.PSObject.Properties[$id]
+    if (-not $prop) { return }
+    $entry = $prop.Value
+    $status = $null
+    if ($entry.status) { $status = $entry.status.status_str }
+    if ($status -eq 'error') {
+        if ($script:Settings.notifications.errorNotifications) {
+            Show-Balloon "Job failed - check the ComfyUI log." 'Warning'
+        }
+        return
+    }
+    Write-Log "finished: id=$id status=$status"
+    if ($status -ne 'success') { return }
+
+    $imgs = @()
+    if ($entry.outputs) {
+        foreach ($op in $entry.outputs.PSObject.Properties) {
+            $val = $op.Value
+            if ($val -and $val.PSObject.Properties['images']) {
+                foreach ($i in @($val.images)) { if ($i -and $i.PSObject.Properties['filename']) { $imgs += $i } }
+            } elseif ($val -and $val.PSObject.Properties['filename']) {
+                $imgs += $val
+            } elseif ($val) {
+                foreach ($i in @($val)) { if ($i -and $i.PSObject.Properties['filename']) { $imgs += $i } }
+            }
+        }
+    }
+    if ($imgs.Count -eq 0) { return }
+
+    $prefix = $null
+    try {
+        foreach ($np in $entry.prompt.PSObject.Properties) {
+            $inp = $np.Value.inputs
+            if ($inp -and $inp.PSObject.Properties['filename_prefix']) { $prefix = $inp.filename_prefix; break }
+        }
+    } catch { }
+    $label = 'Generation complete'
+    $sub = ''
+    if ($prefix) {
+        $parts = @($prefix -split '/')
+        if ($parts.Count -ge 2) {
+            $label = [string]$parts[-1]
+            $sub = ($parts[0..($parts.Count - 2)] -join '/')
+        } else { $label = [string]$parts[0] }
+    }
+    $extra = ''
+    if ($imgs.Count -gt 1) { $extra = "(+$($imgs.Count - 1) more)" }
+
+    $first = $imgs[0]
+    $viewUrl = "$($script:ServerUrl)/view?filename=$([uri]::EscapeDataString([string]$first.filename))&subfolder=$([uri]::EscapeDataString([string]$first.subfolder))&type=$([uri]::EscapeDataString([string]$first.type))"
+    $tmp = Join-Path $env:TEMP "brewtray_$id.jpg"
+    try { Invoke-WebRequest -Uri $viewUrl -OutFile $tmp -TimeoutSec 10 } catch { $tmp = $null }
+
+    Write-Log "finished: imgs=$($imgs.Count) label='$label' sub='$sub' tmp=$tmp"
+    if ($script:Settings.notifications.completionBalloon) {
+        Show-Balloon "Done: $label $sub $extra"
+        Write-Log "finished: balloon shown"
+    }
+    if ($script:Settings.notifications.completionPopup -and $tmp -and (Test-Path $tmp)) {
+        Show-Popup $tmp $label $sub $extra
+        Write-Log "finished: popup shown"
+    } else {
+        Write-Log "finished: popup skipped (enabled=$($script:Settings.notifications.completionPopup) tmp-ok=$([bool]($tmp -and (Test-Path $tmp))))"
+    }
+}
+
+# ---------- queue polling ----------
+function Invoke-Poll {
+    # Completion detection is driven by /history (new entries), because ComfyUI
+    # v0.50's /queue no longer lists currently-running jobs. /queue is only used
+    # for the pending-count tooltip.
+    $h = Get-Json "$($script:ServerUrl)/history?max_items=5"
+    if ($null -eq $h) {
+        $def = 'http://127.0.0.1:8188'
+        if ($script:ServerUrl -ne $def) {
+            $hd = Get-Json "$def/history?max_items=5"
+            if ($null -ne $hd) {
+                $script:ServerUrl = $def
+                Show-Balloon "Reconnected to ComfyUI on default port 8188."
+                $h = $hd
+            }
+        }
+    }
+    if ($null -eq $h) {
+        if ($script:Online) {
+            $script:Online = $false
+            $script:Tray.Icon = $script:IconOffline
+            Set-Tooltip 'ComfyUI offline'
+            Write-Log "poll: server offline"
+        }
+        return
+    }
+    if (-not $script:Online) {
+        $script:Online = $true
+        $script:Tray.Icon = $script:IconOnline
+        Write-Log "poll: server online ($($script:ServerUrl))"
+    }
+    if (-not $script:SeededHistory) {
+        foreach ($p in $h.PSObject.Properties) { $script:SeenHistory[$p.Name] = $true }
+        $script:SeededHistory = $true
+        Write-Log "poll: seeded history with $($script:SeenHistory.Count) entries"
+        return
+    }
+    foreach ($p in $h.PSObject.Properties) {
+        $id = $p.Name
+        if ($script:SeenHistory.ContainsKey($id)) { continue }
+        $script:SeenHistory[$id] = $true
+        $status = $null
+        if ($p.Value.status) { $status = $p.Value.status.status_str }
+        if ($status -eq 'success' -or $status -eq 'error') {
+            Write-Log "poll: new history entry id=$id status=$status"
+            Handle-Finished $id
+        }
+    }
+    if ($script:SeenHistory.Count -gt 60) {
+        $keep = @($h.PSObject.Properties.Name)
+        foreach ($k in @($script:SeenHistory.Keys)) {
+            if ($keep -notcontains $k) { $script:SeenHistory.Remove($k) }
+        }
+    }
+    $pend = 0
+    $q = Get-Json "$($script:ServerUrl)/queue"
+    if ($q -and $q.queue_pending) { $pend = @($q.queue_pending).Count }
+    $port = ([Uri]$script:ServerUrl).Port
+    Set-Tooltip "BrewTray - port $port - $pend pending"
+}
+
+# ---------- tray + menu ----------
+$script:Tray = New-Object System.Windows.Forms.NotifyIcon
+$script:Tray.Icon = $script:IconOffline
+$script:Tray.Text = 'BrewTray - starting...'
+$script:Tray.Visible = $true
+
+$menu = New-Object System.Windows.Forms.ContextMenuStrip
+
+function New-TI([string]$text) {
+    $mi = New-Object System.Windows.Forms.ToolStripMenuItem
+    $mi.Text = $text
+    return $mi
+}
+
+$miOpen = New-TI 'Open ComfyUI UI'
+$miOpen.add_Click({ Start-Process $script:ServerUrl })
+$menu.Items.Add($miOpen) | Out-Null
+$script:Tray.add_DoubleClick({ Start-Process $script:ServerUrl })
+$menu.Items.Add((New-Object System.Windows.Forms.ToolStripSeparator)) | Out-Null
+
+$miStart = New-TI 'Start ComfyUI server'
+$miStart.add_Click({
+    $py = [string]$script:Settings.server.pythonPath
+    $ss = [string]$script:Settings.server.startScript
+    if ($py -and (Test-Path $py) -and $ss -and (Test-Path $ss)) {
+        Start-Process -FilePath $py -ArgumentList @("`"$ss`"", '--quiet') -WindowStyle Hidden
+        Show-Balloon 'Starting ComfyUI (headless)...'
+    } else {
+        Show-Balloon 'Start not configured: set server.pythonPath + server.startScript.' 'Warning'
+    }
+})
+$menu.Items.Add($miStart) | Out-Null
+
+$miStop = New-TI 'Stop ComfyUI server'
+$miStop.add_Click({
+    $port = ([Uri]$script:ServerUrl).Port
+    $pids = @()
+    foreach ($m in (netstat -ano -p TCP | Select-String "TCP\s+\S*:$port\s+\S+\s+LISTENING")) {
+        $parts = @($m.Line -split '\s+' | Where-Object { $_ })
+        if ($parts.Count -ge 1) { $pids += $parts[-1] }
+    }
+    $pids = @($pids | Sort-Object -Unique)
+    if ($pids.Count -gt 0) {
+        foreach ($p in $pids) { & taskkill /PID $p /F 2>$null | Out-Null }
+        Show-Balloon "ComfyUI stopped (port $port). BrewTray exiting..."
+    } else {
+        Show-Balloon "No listener found on port $port."
+    }
+    $t = New-Object System.Windows.Forms.Timer
+    $t.Interval = 1200
+    $t.Add_Tick({
+        $t.Stop(); $t.Dispose()
+        $script:Tray.Visible = $false
+        $script:Tray.Dispose()
+        [System.Windows.Forms.Application]::Exit()
+    })
+    $t.Start()
+})
+$menu.Items.Add($miStop) | Out-Null
+$menu.Items.Add((New-Object System.Windows.Forms.ToolStripSeparator)) | Out-Null
+
+$miFlush = New-TI 'Flush model cache'
+$miFlush.add_Click({
+    if (Post-Json "$($script:ServerUrl)/free" '{"unload_models": true, "free_memory": true}') {
+        Show-Balloon 'Model cache flushed.'
+    } else {
+        Show-Balloon 'Flush failed - is the server running?' 'Warning'
+    }
+})
+$menu.Items.Add($miFlush) | Out-Null
+
+$miClear = New-TI 'Clear queue'
+$miClear.add_Click({
+    if (Post-Json "$($script:ServerUrl)/queue" '{"clear": true}') {
+        Show-Balloon 'Pending queue cleared.'
+    } else {
+        Show-Balloon 'Clear failed - is the server running?' 'Warning'
+    }
+})
+$menu.Items.Add($miClear) | Out-Null
+
+$miInterrupt = New-TI 'Interrupt current job'
+$miInterrupt.add_Click({
+    if (Post-Json "$($script:ServerUrl)/interrupt" $null) {
+        Show-Balloon 'Interrupt sent.'
+    } else {
+        Show-Balloon 'Interrupt failed - is the server running?' 'Warning'
+    }
+})
+$menu.Items.Add($miInterrupt) | Out-Null
+$menu.Items.Add((New-Object System.Windows.Forms.ToolStripSeparator)) | Out-Null
+
+$miPort = New-TI 'Change server port...'
+$miPort.add_Click({
+    $cur = ([Uri]$script:ServerUrl).Port
+    $portText = [Microsoft.VisualBasic.Interaction]::InputBox('ComfyUI port number (1-65535):', 'BrewTray - server port', "$cur")
+    if (-not $portText) { return }
+    $p = 0
+    if ([int]::TryParse($portText.Trim(), [ref]$p) -and $p -ge 1 -and $p -le 65535) {
+        $script:Settings.server.url = "http://127.0.0.1:$p"
+        Save-Settings
+        $script:ServerUrl = $script:Settings.server.url
+        if (Test-Server $script:ServerUrl) {
+            $script:Online = $true
+            $script:Tray.Icon = $script:IconOnline
+            Show-Balloon "Connected to port $p."
+        } else {
+            $script:Online = $false
+            $script:Tray.Icon = $script:IconOffline
+            Set-Tooltip 'ComfyUI offline'
+            Show-Balloon "No ComfyUI responding on port $p." 'Warning'
+        }
+        Invoke-Poll
+    } else {
+        Show-Balloon "Invalid port: $portText" 'Warning'
+    }
+})
+$menu.Items.Add($miPort) | Out-Null
+$menu.Items.Add((New-Object System.Windows.Forms.ToolStripSeparator)) | Out-Null
+
+# Notifications submenu (toggles persist immediately)
+$miNotif = New-TI 'Notifications'
+
+$miPopup = New-TI 'Completion popup'
+$miPopup.CheckOnClick = $true
+$miPopup.Checked = [bool]$script:Settings.notifications.completionPopup
+$miPopup.add_Click({ $script:Settings.notifications.completionPopup = [bool]$miPopup.Checked; Save-Settings })
+$miNotif.DropDownItems.Add($miPopup) | Out-Null
+
+$miBalloon = New-TI 'Completion balloon'
+$miBalloon.CheckOnClick = $true
+$miBalloon.Checked = [bool]$script:Settings.notifications.completionBalloon
+$miBalloon.add_Click({ $script:Settings.notifications.completionBalloon = [bool]$miBalloon.Checked; Save-Settings })
+$miNotif.DropDownItems.Add($miBalloon) | Out-Null
+
+$miErr = New-TI 'Error alerts'
+$miErr.CheckOnClick = $true
+$miErr.Checked = [bool]$script:Settings.notifications.errorNotifications
+$miErr.add_Click({ $script:Settings.notifications.errorNotifications = [bool]$miErr.Checked; Save-Settings })
+$miNotif.DropDownItems.Add($miErr) | Out-Null
+
+$miDur = New-TI 'Popup duration'
+$script:durItems = @()
+foreach ($s in @(4, 8, 15)) {
+    $di = New-TI "$s s"
+    $di.Tag = $s
+    $di.Checked = ([int]$script:Settings.notifications.popupSeconds -eq $s)
+    $di.add_Click({
+        $script:Settings.notifications.popupSeconds = [int]$di.Tag
+        Save-Settings
+        foreach ($x in $script:durItems) { $x.Checked = ([int]$x.Tag -eq [int]$di.Tag) }
+    })
+    $miDur.DropDownItems.Add($di) | Out-Null
+    $script:durItems += $di
+}
+$miNotif.DropDownItems.Add($miDur) | Out-Null
+$menu.Items.Add($miNotif) | Out-Null
+$menu.Items.Add((New-Object System.Windows.Forms.ToolStripSeparator)) | Out-Null
+
+$miCfg = New-TI 'Open settings folder'
+$miCfg.add_Click({ Start-Process explorer.exe $script:ConfigDir })
+$menu.Items.Add($miCfg) | Out-Null
+
+$miAbout = New-TI 'About'
+$miAbout.add_Click({
+    [System.Windows.Forms.MessageBox]::Show(
+        "BrewTray v0.1.0`nsystem-tray companion for ComfyUI.`n`nZero-dependency PowerShell (WinForms). MIT (c) OozeClues",
+        'About BrewTray', 'OK', 'Information') | Out-Null
+})
+$menu.Items.Add($miAbout) | Out-Null
+$menu.Items.Add((New-Object System.Windows.Forms.ToolStripSeparator)) | Out-Null
+
+$miExit = New-TI 'Exit'
+$miExit.add_Click({
+    $script:Tray.Visible = $false
+    $script:Tray.Dispose()
+    [System.Windows.Forms.Application]::Exit()
+})
+$menu.Items.Add($miExit) | Out-Null
+
+$script:Tray.ContextMenuStrip = $menu
+
+# ---------- polling timer + startup ----------
+$script:PollTimer = New-Object System.Windows.Forms.Timer
+$script:PollTimer.Interval = 1500
+$script:PollTimer.add_Tick({ Invoke-Poll })
+$script:PollTimer.Start()
+
+if (Resolve-ServerUrl) {
+    $script:Online = $true
+    $script:Tray.Icon = $script:IconOnline
+} else {
+    $script:Tray.Icon = $script:IconOffline
+    Set-Tooltip 'ComfyUI offline'
+}
+Invoke-Poll
+Write-Log "boot: entering message loop"
+[System.Windows.Forms.Application]::Run()
+Write-Log "boot: message loop EXITED"

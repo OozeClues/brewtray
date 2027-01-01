@@ -1,0 +1,19 @@
+{
+  "server": {
+    "url": "http://127.0.0.1:8188",
+    "pythonPath": "C:\\Utilities\\ComfyUI\\ComfyUI_windows_portable\\python_embeded\\python.exe",
+    "startScript": "C:\\Utilities\\anima_tools\\start_anima.py"
+  },
+  "notifications": {
+    "completionPopup": true,
+    "completionBalloon": true,
+    "errorNotifications": true,
+    "popupSeconds": 8
+  },
+  "appearance": {
+    "popupPosition": "bottom-right"
+  },
+  "progress": {
+    "jobWindow": false
+  }
+}
