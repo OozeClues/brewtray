@@ -77,6 +77,14 @@ The tray tooltip summarizes counts (`N pending, M running`). Completion popups a
 fire from `/history` detection as before. If ComfyUI adds monitor-mode event broadcasting
 upstream, live per-step progress becomes a small websocket addition (roadmap v0.3).
 
+The window also shows a **memory line** (VRAM / RAM free vs total, refreshed from
+`/system_stats`) with a **Clear cache** button beside it — the same `POST /free` action as
+the tray menu, for clearing model cache in context while watching memory pressure.
+
+The job window is close-only by design: it has no minimize/maximize boxes and no taskbar
+entry, so `X` hides it and the tray's **Job window** item is the way to bring it back
+(what you hide is also what the setting remembers).
+
 ## Settings (`settings.json`)
 
 Stored next to `BrewTray.ps1` (created on first run from defaults). Every key is optional.
@@ -113,7 +121,7 @@ Stored next to `BrewTray.ps1` (created on first run from defaults). Every key is
 | `notifications.completionPopup` | `true` | Floating popup with the finished image |
 | `notifications.completionBalloon` | `true` | Balloon on completion |
 | `notifications.errorNotifications` | `true` | Warning balloon on job errors |
-| `notifications.popupSeconds` | `8` | Popup auto-hide delay |
+| `notifications.popupSeconds` | `5` | Popup auto-hide delay in seconds; menu offers 1 / 5 / 15 s or **Stay until dismissed** (`0` = no auto-hide; click the popup to close it) |
 | `appearance.popupPosition` | `bottom-right` | `bottom-right` / `bottom-left` / `top-right` / `top-left` |
 | `appearance.jobWindowBounds` | — | Remembered job-window position/size |
 | `progress.jobWindow` | `true` | Show the floating job-queue window at startup |

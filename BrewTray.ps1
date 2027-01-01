@@ -54,7 +54,7 @@ function Get-DefaultSettings {
             completionPopup    = $true
             completionBalloon  = $true
             errorNotifications = $true
-            popupSeconds       = 8
+            popupSeconds       = 5
         }
         appearance = [ordered]@{
             popupPosition    = "bottom-right"
@@ -164,6 +164,10 @@ $script:RecentJobs = @()
 $script:JobPaths = @{}
 $script:JobWin = $null
 $script:JobList = $null
+$script:JobStatsLabel = $null
+$script:PopupForm = $null
+$script:PopupImgFile = $null
+$script:PopupExpiresAt = $null
 $script:MiJobWin = $null
 $script:JobMoveDirty = $false
 $script:IconOnline = New-TrayIcon $true
@@ -185,6 +189,7 @@ function Resolve-ServerUrl {
 
 # ---------- completion popup ----------
 function Show-Popup($imgFile, $label, $sub, $extra) {
+    if ($script:PopupForm -and -not $script:PopupForm.IsDisposed) { $script:PopupForm.Close() }
     $form = New-Object System.Windows.Forms.Form
     $form.FormBorderStyle = [System.Windows.Forms.FormBorderStyle]::None
     $form.StartPosition = [System.Windows.Forms.FormStartPosition]::Manual
@@ -209,32 +214,72 @@ function Show-Popup($imgFile, $label, $sub, $extra) {
         $bytes = [System.IO.File]::ReadAllBytes($imgFile)
         $ms = New-Object System.IO.MemoryStream(,$bytes)
         $pb.Image = [System.Drawing.Image]::FromStream($ms)
-        Remove-Item $imgFile -Force -ErrorAction SilentlyContinue
     } catch { }
     $form.Controls.Add($pb)
 
     $lbl = New-Object System.Windows.Forms.Label
-    $lbl.Location = New-Object System.Drawing.Point(10, 296)
-    $lbl.Size = New-Object System.Drawing.Size(($w - 20), 56)
+    $lbl.Location = New-Object System.Drawing.Point(10, 294)
+    $lbl.Size = New-Object System.Drawing.Size(($w - 20), 40)
     $lbl.ForeColor = [System.Drawing.Color]::FromArgb(255, 235, 235, 235)
     $lbl.Font = New-Object System.Drawing.Font('Segoe UI', 9.5, [System.Drawing.FontStyle]::Bold)
     $lbl.Text = "$label`n$sub $extra"
     $form.Controls.Add($lbl)
 
+    $btnView = New-Object System.Windows.Forms.Button
+    $btnView.Text = 'View'
+    $btnView.Location = New-Object System.Drawing.Point(10, 340)
+    $btnView.Size = New-Object System.Drawing.Size(100, 30)
+    $btnView.FlatStyle = [System.Windows.Forms.FlatStyle]::Flat
+    $btnView.BackColor = [System.Drawing.Color]::FromArgb(255, 60, 60, 66)
+    $btnView.ForeColor = [System.Drawing.Color]::FromArgb(255, 235, 235, 235)
+    $btnView.add_Click({ Start-Process $script:PopupImgFile })
+    $form.Controls.Add($btnView)
+
+    $btnFolder = New-Object System.Windows.Forms.Button
+    $btnFolder.Text = 'Folder'
+    $btnFolder.Location = New-Object System.Drawing.Point(118, 340)
+    $btnFolder.Size = New-Object System.Drawing.Size(100, 30)
+    $btnFolder.FlatStyle = [System.Windows.Forms.FlatStyle]::Flat
+    $btnFolder.BackColor = [System.Drawing.Color]::FromArgb(255, 60, 60, 66)
+    $btnFolder.ForeColor = [System.Drawing.Color]::FromArgb(255, 235, 235, 235)
+    $btnFolder.add_Click({
+        $dir = $null
+        $root = [string]$script:Settings.server.comfyRoot
+        if ($root) {
+            $cand = Join-Path $root "ComfyUI\output\$sub"
+            if (Test-Path $cand) { $dir = $cand }
+        }
+        if (-not $dir) { $dir = Split-Path $script:PopupImgFile }
+        Start-Process explorer.exe $dir
+    })
+    $form.Controls.Add($btnFolder)
+
     $hint = New-Object System.Windows.Forms.Label
-    $hint.Location = New-Object System.Drawing.Point(10, 362)
-    $hint.Size = New-Object System.Drawing.Size(($w - 20), 24)
+    $hint.Location = New-Object System.Drawing.Point(226, 348)
+    $hint.Size = New-Object System.Drawing.Size(($w - 236), 20)
     $hint.ForeColor = [System.Drawing.Color]::FromArgb(255, 140, 140, 140)
     $hint.Font = New-Object System.Drawing.Font('Segoe UI', 8)
-    $hint.Text = 'Click anywhere to dismiss'
+    $hint.Text = 'Click elsewhere to dismiss'
     $form.Controls.Add($hint)
 
-    $closeTimer = New-Object System.Windows.Forms.Timer
-    $closeTimer.Interval = [int]$script:Settings.notifications.popupSeconds * 1000
-    $closeTimer.add_Tick({ $closeTimer.Stop(); $form.Close() })
-    $form.add_Click({ $closeTimer.Stop(); $form.Close() })
-    $form.add_Shown({ $closeTimer.Start() })
-    $form.add_FormClosed({ $closeTimer.Dispose(); $form.Dispose() })
+    $dismiss = { if ($script:PopupForm -and -not $script:PopupForm.IsDisposed) { $script:PopupForm.Close() } }
+    $form.add_Click($dismiss)
+    $pb.add_Click($dismiss)
+    $lbl.add_Click($dismiss)
+    $hint.add_Click($dismiss)
+
+    $form.add_FormClosed({
+        if ($script:PopupImgFile) { Remove-Item $script:PopupImgFile -Force -ErrorAction SilentlyContinue }
+        $script:PopupImgFile = $null
+        $script:PopupForm = $null
+        $script:PopupExpiresAt = $null
+        $form.Dispose()
+    })
+
+    $script:PopupForm = $form
+    $script:PopupImgFile = $imgFile
+    $secs = [int]$script:Settings.notifications.popupSeconds
+    $script:PopupExpiresAt = $(if ($secs -gt 0) { (Get-Date).AddSeconds($secs) } else { $null })
     $form.Show()
 }
 
@@ -387,6 +432,11 @@ function Invoke-Poll {
     }
     Update-TrayState
     Update-JobWindow
+    if ($script:PopupForm -and -not $script:PopupForm.IsDisposed -and $script:PopupForm.Visible -and $script:PopupExpiresAt -and (Get-Date) -ge $script:PopupExpiresAt) {
+        Write-Log "popup: auto-dismissed after $($script:Settings.notifications.popupSeconds)s"
+        $script:PopupForm.Close()
+    }
+    Update-JobStats
 }
 
 function Update-TrayState {
@@ -401,6 +451,27 @@ function Update-TrayState {
     }
 }
 
+function Update-JobStats {
+    if (-not $script:JobStatsLabel) { return }
+    if (-not $script:JobWin -or $script:JobWin.IsDisposed -or -not $script:JobWin.Visible) { return }
+    $s = Get-Json "$($script:ServerUrl)/system_stats"
+    if (-not $s) { $script:JobStatsLabel.Text = 'memory: server offline'; return }
+    $ramF = [math]::Round($s.system.ram_free / 1GB, 1)
+    $ramT = [math]::Round($s.system.ram_total / 1GB, 1)
+    $vramF = [math]::Round($s.devices[0].vram_free / 1GB, 1)
+    $vramT = [math]::Round($s.devices[0].vram_total / 1GB, 1)
+    $script:JobStatsLabel.Text = "VRAM free $vramF / $vramT GB   ·   RAM free $ramF / $ramT GB"
+}
+
+function Invoke-FlushCache {
+    if (Post-Json "$($script:ServerUrl)/free" '{"unload_models": true, "free_memory": true}') {
+        Show-Balloon 'Model cache flushed.'
+        Write-Log 'cache: flushed'
+    } else {
+        Show-Balloon 'Flush failed - is the server running?' 'Warning'
+    }
+}
+
 function Add-RecentJob($id, $status, $label) {
     $j = @{ id = $id; status = [string]$status; label = [string]$label; when = (Get-Date -Format 'HH:mm:ss') }
     $script:RecentJobs = @($j) + @($script:RecentJobs)
@@ -412,11 +483,13 @@ function New-JobWindowForm {
     $f = New-Object System.Windows.Forms.Form
     $f.Text = 'BrewTray - job queue'
     $f.FormBorderStyle = [System.Windows.Forms.FormBorderStyle]::Sizable
+    $f.MinimizeBox = $false
+    $f.MaximizeBox = $false
     $f.StartPosition = [System.Windows.Forms.FormStartPosition]::Manual
     $f.TopMost = $true
     $f.ShowInTaskbar = $false
     $f.BackColor = [System.Drawing.Color]::FromArgb(255, 32, 32, 36)
-    $f.ClientSize = New-Object System.Drawing.Size(560, 320)
+    $f.ClientSize = New-Object System.Drawing.Size(560, 332)
     $b = $script:Settings.appearance.jobWindowBounds
     if ($b -and $b.Width -and $b.Height) {
         $f.Location = New-Object System.Drawing.Point([int]$b.X, [int]$b.Y)
@@ -430,7 +503,8 @@ function New-JobWindowForm {
     $lv.FullRowSelect = $true
     $lv.HideSelection = $false
     $lv.Location = New-Object System.Drawing.Point(8, 8)
-    $lv.Size = New-Object System.Drawing.Size(544, 304)
+    $lv.Size = New-Object System.Drawing.Size(544, 284)
+    $lv.Anchor = [System.Windows.Forms.AnchorStyles]::Top -bor [System.Windows.Forms.AnchorStyles]::Bottom -bor [System.Windows.Forms.AnchorStyles]::Left -bor [System.Windows.Forms.AnchorStyles]::Right
     $lv.BackColor = [System.Drawing.Color]::FromArgb(255, 32, 32, 36)
     $lv.ForeColor = [System.Drawing.Color]::FromArgb(255, 225, 225, 225)
     [void]$lv.Columns.Add('Status', 90)
@@ -439,6 +513,25 @@ function New-JobWindowForm {
     [void]$lv.Columns.Add('Finished', 130)
     $f.Controls.Add($lv)
     $script:JobList = $lv
+    $statsLbl = New-Object System.Windows.Forms.Label
+    $statsLbl.Location = New-Object System.Drawing.Point(12, 298)
+    $statsLbl.Size = New-Object System.Drawing.Size(430, 30)
+    $statsLbl.ForeColor = [System.Drawing.Color]::FromArgb(255, 200, 200, 200)
+    $statsLbl.Font = New-Object System.Drawing.Font('Segoe UI', 8.5)
+    $statsLbl.Text = 'memory: —'
+    $statsLbl.Anchor = [System.Windows.Forms.AnchorStyles]::Bottom -bor [System.Windows.Forms.AnchorStyles]::Left
+    $f.Controls.Add($statsLbl)
+    $script:JobStatsLabel = $statsLbl
+    $btnClear = New-Object System.Windows.Forms.Button
+    $btnClear.Text = 'Clear cache'
+    $btnClear.Location = New-Object System.Drawing.Point(452, 296)
+    $btnClear.Size = New-Object System.Drawing.Size(96, 28)
+    $btnClear.FlatStyle = [System.Windows.Forms.FlatStyle]::Flat
+    $btnClear.BackColor = [System.Drawing.Color]::FromArgb(255, 60, 60, 66)
+    $btnClear.ForeColor = [System.Drawing.Color]::FromArgb(255, 235, 235, 235)
+    $btnClear.Anchor = [System.Windows.Forms.AnchorStyles]::Bottom -bor [System.Windows.Forms.AnchorStyles]::Right
+    $btnClear.add_Click({ Invoke-FlushCache })
+    $f.Controls.Add($btnClear)
     $lv.Add_DoubleClick({
         if ($script:JobList.SelectedItems.Count -gt 0) {
             $path = $script:JobPaths[$script:JobList.SelectedItems[0].Tag]
@@ -724,13 +817,7 @@ $menu.Items.Add($miStop) | Out-Null
 $menu.Items.Add((New-Object System.Windows.Forms.ToolStripSeparator)) | Out-Null
 
 $miFlush = New-TI 'Flush model cache'
-$miFlush.add_Click({
-    if (Post-Json "$($script:ServerUrl)/free" '{"unload_models": true, "free_memory": true}') {
-        Show-Balloon 'Model cache flushed.'
-    } else {
-        Show-Balloon 'Flush failed - is the server running?' 'Warning'
-    }
-})
+$miFlush.add_Click({ Invoke-FlushCache })
 $menu.Items.Add($miFlush) | Out-Null
 
 $miClear = New-TI 'Clear queue'
@@ -822,8 +909,8 @@ $miNotif.DropDownItems.Add($miErr) | Out-Null
 
 $miDur = New-TI 'Popup duration'
 $script:durItems = @()
-foreach ($s in @(4, 8, 15)) {
-    $di = New-TI "$s s"
+foreach ($s in @(1, 5, 15, 0)) {
+    $di = New-TI $(if ($s -eq 0) { 'Stay until dismissed' } else { "$s s" })
     $di.Tag = $s
     $di.Checked = ([int]$script:Settings.notifications.popupSeconds -eq $s)
     $di.add_Click({
