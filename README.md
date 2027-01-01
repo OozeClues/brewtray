@@ -33,8 +33,9 @@ onto whatever is running — such scripts are optional integration, not a depend
 
 - Tray icon with live online/offline state + queue tooltip
 - Completion popups with the finished image thumbnail
+- Floating job window — pending / running (inferred) / completed rows; double-click a completed row to open its image; position and visibility persist
 - Balloon notifications (completions, errors, actions) — every one toggleable
-- Menu: Open UI · Start server · Stop server · Flush cache · Clear queue · Interrupt · Change port
+- Menu: Open UI · Start server · Stop server · Configure server · Flush cache · Clear queue · Interrupt · Job window · Change port
 - Persistent `settings.json` (toggles + port), live-editable from the menu
 - Piggyback integration: ComfyUI start/stop scripts can open/close it automatically
 
@@ -45,8 +46,7 @@ onto whatever is running — such scripts are optional integration, not a depend
 
 ## Roadmap
 
-- **v0.2** — floating job-queue window + live per-step progress (ComfyUI WebSocket)
-- **v0.3** — denoising preview frames during sampling (resolving-preview style)
+- **v0.3** — denoising preview frames during sampling — *blocked on ComfyUI broadcasting execution events beyond the submitting client (v0.50 routes them per-client); revisit when upstream adds a monitor/subscribe mode*
 - **v0.4** — themed tray icons: boiler/kettle or teacup with a status light (amber = offline, green = connected, steam/splash = job active); artwork may be generated through the Anima pipeline itself
 
 ## License

@@ -30,7 +30,8 @@ Double-click the icon to open the ComfyUI web UI in your browser.
 | **Stop ComfyUI server** | Kills the server process listening on the connected port, then quits BrewTray |
 | **Flush model cache** | `POST /free {"unload_models": true, "free_memory": true}` — unloads cached models from VRAM/RAM without stopping the server |
 | **Clear queue** | `POST /queue {"clear": true}` — drops pending jobs (the running job is unaffected) |
-| **Interrupt current job** | `POST /interrupt` — stops the currently running generation |
+| **Interrupt current job** | `POST /interrupt` — stops the running job |
+| **Job window** | Shows/hides the floating job-queue window (visibility and position persist) |
 | **Change server port…** | Asks for a port number, saves it to settings, and reconnects |
 | **Notifications ▸** | Toggles: completion popup, completion balloon, error alerts, popup duration (4/8/15 s) — all saved instantly |
 | **Open settings folder** | Opens the folder containing `settings.json` |
@@ -56,6 +57,25 @@ Popups only fire for jobs BrewTray saw enter the queue (or jobs already running 
 - **Custom port:** set `server.url` in `settings.json`, or use the tray's **Change server port…** item (saved to settings immediately).
 - **Start vs stop universality:** stop always kills the port listener, so it works no matter who started the server. Start resolves `startCommand` > `comfyRoot` (portable) > legacy `pythonPath`+`startScript`; with none configured the menu explains what to set. BrewTray never requires external setup scripts — lifecycle scripts that open/close the tray are optional integration.
 - Anything ComfyUI-compatible works — BrewTray only uses standard endpoints (`/queue`, `/history`, `/view`, `/free`, `/interrupt`) and doesn't care which models or workflows the server runs.
+
+## Job window & job visibility (v0.2)
+
+The floating job-queue window lists three kinds of rows:
+
+- **pending** — ids currently in ComfyUI's queue (`/queue`).
+- **running** — *inferred*: an id that was seen pending and then left the queue before
+  landing in `/history` (i.e. a job that started after being queued behind another job).
+  ComfyUI v0.50 does not list running jobs in `/queue` at all, and it does not broadcast
+  execution events to clients that didn't submit the job (`execution_start` is sent with
+  `broadcast=False`, routed only to the submitting client's websocket). A job submitted to
+  an idle server is therefore invisible until it completes; per-step progress for external
+  jobs is unavailable either way.
+- **completed** — the last 30 finished jobs with status (success / error / cancelled),
+  workflow label and finish time. Double-click a completed row to open its output image.
+
+The tray tooltip summarizes counts (`N pending, M running`). Completion popups and balloons
+fire from `/history` detection as before. If ComfyUI adds monitor-mode event broadcasting
+upstream, live per-step progress becomes a small websocket addition (roadmap v0.3).
 
 ## Settings (`settings.json`)
 
@@ -95,7 +115,8 @@ Stored next to `BrewTray.ps1` (created on first run from defaults). Every key is
 | `notifications.errorNotifications` | `true` | Warning balloon on job errors |
 | `notifications.popupSeconds` | `8` | Popup auto-hide delay |
 | `appearance.popupPosition` | `bottom-right` | `bottom-right` / `bottom-left` / `top-right` / `top-left` |
-| `progress.jobWindow` | `false` | Reserved for v0.2 (floating job-queue window) |
+| `appearance.jobWindowBounds` | — | Remembered job-window position/size |
+| `progress.jobWindow` | `true` | Show the floating job-queue window at startup |
 
 Menu toggles write the same file — edits from either side persist.
 

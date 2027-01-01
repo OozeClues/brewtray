@@ -57,10 +57,11 @@ function Get-DefaultSettings {
             popupSeconds       = 8
         }
         appearance = [ordered]@{
-            popupPosition = "bottom-right"
+            popupPosition    = "bottom-right"
+            jobWindowBounds  = $null
         }
         progress = [ordered]@{
-            jobWindow = $false
+            jobWindow = $true
         }
     }
 }
@@ -156,6 +157,15 @@ $script:ServerUrl = $script:Settings.server.url
 $script:Online = $false
 $script:SeededHistory = $false
 $script:SeenHistory = @{}
+$script:RunningIds = @{}
+$script:PendingIds = @()
+$script:PendingPrev = @()
+$script:RecentJobs = @()
+$script:JobPaths = @{}
+$script:JobWin = $null
+$script:JobList = $null
+$script:MiJobWin = $null
+$script:JobMoveDirty = $false
 $script:IconOnline = New-TrayIcon $true
 $script:IconOffline = New-TrayIcon $false
 
@@ -285,6 +295,8 @@ function Handle-Finished($id) {
     $tmp = Join-Path $env:TEMP "brewtray_$id.jpg"
     try { Invoke-WebRequest -Uri $viewUrl -OutFile $tmp -TimeoutSec 10 } catch { $tmp = $null }
 
+    Add-RecentJob $id 'success' "$label $sub".Trim()
+    $script:JobPaths[$id] = $viewUrl
     Write-Log "finished: imgs=$($imgs.Count) label='$label' sub='$sub' tmp=$tmp"
     if ($script:Settings.notifications.completionBalloon) {
         Show-Balloon "Done: $label $sub $extra"
@@ -339,11 +351,15 @@ function Invoke-Poll {
         $id = $p.Name
         if ($script:SeenHistory.ContainsKey($id)) { continue }
         $script:SeenHistory[$id] = $true
+        $script:RunningIds.Remove($id) | Out-Null
+        $script:RunningStep.Remove($id) | Out-Null
         $status = $null
-        if ($p.Value.status) { $status = $p.Value.status.status_str }
+        if ($p.Value.status) { $status = [string]$p.Value.status.status_str }
         if ($status -eq 'success' -or $status -eq 'error') {
             Write-Log "poll: new history entry id=$id status=$status"
             Handle-Finished $id
+        } else {
+            Add-RecentJob $id $status ''
         }
     }
     if ($script:SeenHistory.Count -gt 60) {
@@ -352,11 +368,159 @@ function Invoke-Poll {
             if ($keep -notcontains $k) { $script:SeenHistory.Remove($k) }
         }
     }
-    $pend = 0
+    $script:PendingPrev = $script:PendingIds
+    $script:PendingIds = @()
     $q = Get-Json "$($script:ServerUrl)/queue"
-    if ($q -and $q.queue_pending) { $pend = @($q.queue_pending).Count }
+    if ($q -and $q.queue_pending) {
+        foreach ($e in @($q.queue_pending)) { if ($e -and $e.Count -ge 2 -and $e[1]) { $script:PendingIds += [string]$e[1] } }
+    }
+    # Running inference: ComfyUI v0.50 neither lists running jobs in /queue nor
+    # broadcasts execution events to non-submitting clients, so a job that left
+    # the pending queue before landing in history is (inferred) running.
+    foreach ($id in @($script:PendingPrev)) {
+        if ($script:PendingIds -notcontains $id -and -not $script:SeenHistory.ContainsKey($id)) {
+            $script:RunningIds[$id] = $true
+        }
+    }
+    if ($script:RunningIds.Count -gt 0 -or $script:PendingIds.Count -gt 0) {
+        Write-Log "state: pending=$($script:PendingIds.Count) running=$($script:RunningIds.Count)"
+    }
+    Update-TrayState
+    Update-JobWindow
+}
+
+function Update-TrayState {
+    if (-not $script:Tray) { return }
     $port = ([Uri]$script:ServerUrl).Port
-    Set-Tooltip "BrewTray - port $port - $pend pending"
+    $r = $script:RunningIds.Count
+    $p = $script:PendingIds.Count
+    if ($r -gt 0 -or $p -gt 0) {
+        Set-Tooltip "BrewTray - port $port - $p pending, $r running"
+    } else {
+        Set-Tooltip "BrewTray - port $port - idle"
+    }
+}
+
+function Add-RecentJob($id, $status, $label) {
+    $j = @{ id = $id; status = [string]$status; label = [string]$label; when = (Get-Date -Format 'HH:mm:ss') }
+    $script:RecentJobs = @($j) + @($script:RecentJobs)
+    if ($script:RecentJobs.Count -gt 30) { $script:RecentJobs = @($script:RecentJobs[0..29]) }
+}
+
+# ---------- job window (v0.2) ----------
+function New-JobWindowForm {
+    $f = New-Object System.Windows.Forms.Form
+    $f.Text = 'BrewTray - job queue'
+    $f.FormBorderStyle = [System.Windows.Forms.FormBorderStyle]::Sizable
+    $f.StartPosition = [System.Windows.Forms.FormStartPosition]::Manual
+    $f.TopMost = $true
+    $f.ShowInTaskbar = $false
+    $f.BackColor = [System.Drawing.Color]::FromArgb(255, 32, 32, 36)
+    $f.ClientSize = New-Object System.Drawing.Size(560, 320)
+    $b = $script:Settings.appearance.jobWindowBounds
+    if ($b -and $b.Width -and $b.Height) {
+        $f.Location = New-Object System.Drawing.Point([int]$b.X, [int]$b.Y)
+        $f.Size = New-Object System.Drawing.Size([int]$b.Width, [int]$b.Height)
+    } else {
+        $wa = [System.Windows.Forms.Screen]::PrimaryScreen.WorkingArea
+        $f.Location = New-Object System.Drawing.Point(($wa.Right - 580), ($wa.Top + 40))
+    }
+    $lv = New-Object System.Windows.Forms.ListView
+    $lv.View = [System.Windows.Forms.View]::Details
+    $lv.FullRowSelect = $true
+    $lv.HideSelection = $false
+    $lv.Location = New-Object System.Drawing.Point(8, 8)
+    $lv.Size = New-Object System.Drawing.Size(544, 304)
+    $lv.BackColor = [System.Drawing.Color]::FromArgb(255, 32, 32, 36)
+    $lv.ForeColor = [System.Drawing.Color]::FromArgb(255, 225, 225, 225)
+    [void]$lv.Columns.Add('Status', 90)
+    [void]$lv.Columns.Add('Job', 200)
+    [void]$lv.Columns.Add('Progress', 90)
+    [void]$lv.Columns.Add('Finished', 130)
+    $f.Controls.Add($lv)
+    $script:JobList = $lv
+    $lv.Add_DoubleClick({
+        if ($script:JobList.SelectedItems.Count -gt 0) {
+            $path = $script:JobPaths[$script:JobList.SelectedItems[0].Tag]
+            if ($path) { Start-Process $path }
+        }
+    })
+    $f.Add_Move({ $script:JobMoveDirty = $true })
+    $f.Add_FormClosing({
+        param($s, $e)
+        $e.Cancel = $true
+        $f.Visible = $false
+        if ($script:JobMoveDirty) { Save-JobBounds }
+        $script:Settings.progress.jobWindow = $false
+        Save-Settings
+        if ($script:MiJobWin) { $script:MiJobWin.Checked = $false }
+    })
+    return $f
+}
+
+function Save-JobBounds {
+    if (-not $script:JobWin -or $script:JobWin.IsDisposed) { return }
+    $script:Settings.appearance.jobWindowBounds = @{
+        X = $script:JobWin.Left; Y = $script:JobWin.Top
+        Width = $script:JobWin.Width; Height = $script:JobWin.Height
+    }
+    Save-Settings
+    $script:JobMoveDirty = $false
+}
+
+function Show-JobWindow {
+    if ($script:JobWin -and -not $script:JobWin.IsDisposed) {
+        $script:JobWin.Visible = $true
+    } else {
+        $script:JobWin = New-JobWindowForm
+        Update-JobWindow
+        $script:JobWin.Show()
+    }
+    if ($script:MiJobWin) { $script:MiJobWin.Checked = $true }
+}
+
+function Hide-JobWindow {
+    if ($script:JobWin -and -not $script:JobWin.IsDisposed) { $script:JobWin.Visible = $false }
+    if ($script:MiJobWin) { $script:MiJobWin.Checked = $false }
+}
+
+function Update-JobWindow {
+    if (-not $script:JobWin -or $script:JobWin.IsDisposed -or -not $script:JobWin.Visible) { return }
+    $lv = $script:JobList
+    $lv.BeginUpdate()
+    $lv.Items.Clear()
+    foreach ($id in @($script:RunningIds.Keys)) {
+        $it = New-Object System.Windows.Forms.ListViewItem('running')
+        $it.Tag = $id
+        [void]$it.SubItems.Add($id.Substring(0, [Math]::Min(8, $id.Length)))
+        [void]$it.SubItems.Add('')
+        [void]$it.SubItems.Add('')
+        $it.ForeColor = [System.Drawing.Color]::FromArgb(255, 240, 200, 120)
+        $lv.Items.Add($it)
+    }
+    foreach ($id in @($script:PendingIds)) {
+        $it = New-Object System.Windows.Forms.ListViewItem('pending')
+        $it.Tag = $id
+        [void]$it.SubItems.Add($id.Substring(0, [Math]::Min(8, $id.Length)))
+        [void]$it.SubItems.Add('')
+        [void]$it.SubItems.Add('')
+        $it.ForeColor = [System.Drawing.Color]::FromArgb(255, 170, 170, 170)
+        $lv.Items.Add($it)
+    }
+    foreach ($j in @($script:RecentJobs)) {
+        $it = New-Object System.Windows.Forms.ListViewItem([string]$j.status)
+        $it.Tag = $j.id
+        $lbl = [string]$j.label
+        if (-not $lbl) { $lbl = ([string]$j.id).Substring(0, [Math]::Min(8, ([string]$j.id).Length)) }
+        [void]$it.SubItems.Add($lbl)
+        [void]$it.SubItems.Add('')
+        [void]$it.SubItems.Add([string]$j.when)
+        if ($j.status -eq 'success') { $it.ForeColor = [System.Drawing.Color]::FromArgb(255, 150, 220, 150) }
+        elseif ($j.status -eq 'error') { $it.ForeColor = [System.Drawing.Color]::FromArgb(255, 240, 130, 130) }
+        else { $it.ForeColor = [System.Drawing.Color]::FromArgb(255, 170, 170, 170) }
+        $lv.Items.Add($it)
+    }
+    $lv.EndUpdate()
 }
 
 # ---------- server start / configuration ----------
@@ -464,6 +628,14 @@ if ($SelfTest) {
         Write-Log "selftest: config form constructs OK"
     } catch {
         Write-Log "selftest: config form FAILED: $($_.Exception.Message)"
+        exit 1
+    }
+    try {
+        $w = New-JobWindowForm
+        $w.Dispose()
+        Write-Log "selftest: job window constructs OK"
+    } catch {
+        Write-Log "selftest: job window FAILED: $($_.Exception.Message) | stack: $($_.ScriptStackTrace)"
         exit 1
     }
     if (Test-Server $script:ServerUrl) {
@@ -582,6 +754,23 @@ $miInterrupt.add_Click({
 $menu.Items.Add($miInterrupt) | Out-Null
 $menu.Items.Add((New-Object System.Windows.Forms.ToolStripSeparator)) | Out-Null
 
+$script:MiJobWin = New-TI 'Job window'
+$script:MiJobWin.CheckOnClick = $true
+$script:MiJobWin.Checked = [bool]$script:Settings.progress.jobWindow
+$script:MiJobWin.add_Click({
+    if ($script:MiJobWin.Checked) {
+        $script:Settings.progress.jobWindow = $true
+        Save-Settings
+        Show-JobWindow
+    } else {
+        $script:Settings.progress.jobWindow = $false
+        Save-Settings
+        Hide-JobWindow
+    }
+})
+$menu.Items.Add($script:MiJobWin) | Out-Null
+$menu.Items.Add((New-Object System.Windows.Forms.ToolStripSeparator)) | Out-Null
+
 $miPort = New-TI 'Change server port...'
 $miPort.add_Click({
     $cur = ([Uri]$script:ServerUrl).Port
@@ -686,6 +875,7 @@ if (Resolve-ServerUrl) {
     Set-Tooltip 'ComfyUI offline'
 }
 Invoke-Poll
+if ([bool]$script:Settings.progress.jobWindow) { Show-JobWindow }
 Write-Log "boot: entering message loop"
 [System.Windows.Forms.Application]::Run()
 Write-Log "boot: message loop EXITED"
