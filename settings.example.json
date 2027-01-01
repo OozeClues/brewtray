@@ -6,10 +6,7 @@
   },
   "notifications": {
     "completionPopup": true,
-    "completionBalloon": true,
-    "errorNotifications": true,
-    "popupSeconds": 5,
-    "mode": "toast"
+    "popupSeconds": 5
   },
   "appearance": {
     "popupPosition": "bottom-right"

@@ -52,10 +52,7 @@ function Get-DefaultSettings {
         }
         notifications = [ordered]@{
             completionPopup    = $true
-            completionBalloon  = $true
-            errorNotifications = $true
             popupSeconds       = 5
-            mode               = "toast"
         }
         appearance = [ordered]@{
             popupPosition    = "bottom-right"
@@ -119,11 +116,8 @@ function Post-Json($url, $body) {
 function Test-Server($u) { return ($null -ne (Get-Json "$u/queue")) }
 
 # ---------- tray visuals ----------
-function Show-Balloon($msg, [string]$kind = 'Info') {
-    if (-not $script:Tray) { return }
-    $icon = [System.Windows.Forms.ToolTipIcon]::Info
-    if ($kind -eq 'Warning') { $icon = [System.Windows.Forms.ToolTipIcon]::Warning }
-    try { $script:Tray.ShowBalloonTip(2500, 'BrewTray', $msg, $icon) } catch { }
+function Show-Transient($msg, [string]$ignored = '') {
+    Set-Tooltip $msg
 }
 
 function Set-Tooltip($text) {
@@ -199,7 +193,7 @@ function Resolve-ServerUrl {
     if ($configured -ne $def -and (Test-Server $def)) {
         $script:ServerUrl = $def
         Write-Log "resolve: configured dead, latched to default ($def)"
-        Show-Balloon "Configured server not responding - latched to default port 8188."
+        Show-Transient "Configured server not responding - latched to default port 8188."
         return $true
     }
     Write-Log "resolve: no server responding (configured=$configured)"
@@ -274,10 +268,10 @@ function Show-Popup($imgFile, $label, $sub, $extra) {
     $form.Controls.Add($btnFolder)
 
     $hint = New-Object System.Windows.Forms.Label
-    $hint.Location = New-Object System.Drawing.Point(10, 336)
-    $hint.Size = New-Object System.Drawing.Size(($w - 20), 22)
-    $hint.ForeColor = [System.Drawing.Color]::FromArgb(255, 210, 210, 210)
-    $hint.Font = New-Object System.Drawing.Font('Segoe UI', 9, [System.Drawing.FontStyle]::Bold)
+    $hint.Location = New-Object System.Drawing.Point(10, 334)
+    $hint.Size = New-Object System.Drawing.Size(($w - 20), 24)
+    $hint.ForeColor = [System.Drawing.Color]::FromArgb(255, 235, 235, 235)
+    $hint.Font = New-Object System.Drawing.Font('Segoe UI', 10, [System.Drawing.FontStyle]::Bold)
     $hint.Text = 'Click elsewhere to dismiss'
     $form.Controls.Add($hint)
 
@@ -302,56 +296,6 @@ function Show-Popup($imgFile, $label, $sub, $extra) {
     $form.Show()
 }
 
-# ---------- Windows toast notifications ----------
-function Show-CompletionToast($title, $body, $imgFile, $folderDir) {
-    try {
-        [Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime] | Out-Null
-        [Windows.Data.Xml.Dom.XmlDocument, Windows.Data.Xml.Dom.XmlDocument, ContentType = WindowsRuntime] | Out-Null
-        $imgXml = ''
-        $viewArg = ''
-        if ($imgFile -and (Test-Path $imgFile)) {
-            $fwd = ($imgFile -replace '\\', '/') -replace ' ', '%20'
-            $imgXml = "<image placement=`"inline`" src=`"file:///$fwd`" />"
-            $viewArg = "brewtray://view?img=$fwd"
-        }
-        $folderArg = ''
-        if ($folderDir) {
-            $folderArg = 'brewtray://folder?dir=' + (($folderDir -replace '\\', '/') -replace ' ', '%20')
-        }
-        $actions = ''
-        if ($viewArg) { $actions += "<action content=`"View image`" arguments=`"$viewArg`" />" }
-        if ($folderArg) { $actions += "<action content=`"Open folder`" arguments=`"$folderArg`" />" }
-        $xmlText = "<toast duration=`"long`"><visual><binding template=`"ToastGeneric`">$imgXml" +
-            "<text>$([System.Security.SecurityElement]::Escape($title))</text>" +
-            "<text>$([System.Security.SecurityElement]::Escape($body))</text>" +
-            "</binding></visual><actions>$actions</actions></toast>"
-        $xml = New-Object Windows.Data.Xml.Dom.XmlDocument
-        $xml.LoadXml($xmlText)
-        $toast = New-Object Windows.UI.Notifications.ToastNotification($xml)
-        [Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier('BrewTray').Show($toast)
-        Write-Log "toast: shown ($title)"
-        return $true
-    } catch {
-        Write-Log "toast: failed - $($_.Exception.Message)"
-        return $false
-    }
-}
-
-function Register-ToastProtocol {
-    try {
-        $base = 'HKCU:\Software\Classes\brewtray'
-        if (-not (Test-Path $base)) { New-Item -Path $base -Force | Out-Null }
-        Set-ItemProperty -Path $base -Name '(Default)' -Value 'URL:BrewTray notification action'
-        Set-ItemProperty -Path $base -Name 'URL Protocol' -Value ''
-        $cmdKey = "$base\shell\open\command"
-        if (-not (Test-Path $cmdKey)) { New-Item -Path $cmdKey -Force | Out-Null }
-        Set-ItemProperty -Path $cmdKey -Name '(Default)' -Value ('"wscript.exe" "' + $script:ConfigDir + '\toast_handler.vbs" "%1"')
-        Write-Log 'toast protocol: registered'
-    } catch {
-        Write-Log "toast protocol: register failed - $($_.Exception.Message)"
-    }
-}
-
 # ---------- job completion handling ----------
 function Handle-Finished($id) {
     $h = Get-Json "$($script:ServerUrl)/history/$id"
@@ -362,9 +306,8 @@ function Handle-Finished($id) {
     $status = $null
     if ($entry.status) { $status = $entry.status.status_str }
     if ($status -eq 'error') {
-        if ($script:Settings.notifications.errorNotifications) {
-            Show-Balloon "Job failed - check the ComfyUI log." 'Warning'
-        }
+        Add-RecentJob $id 'error' ''
+        Write-Log "finished: id=$id status=error (row added to job window)"
         return
     }
     Write-Log "finished: id=$id status=$status"
@@ -412,39 +355,11 @@ function Handle-Finished($id) {
     Add-RecentJob $id 'success' "$label $sub".Trim()
     $script:JobPaths[$id] = $viewUrl
     Write-Log "finished: imgs=$($imgs.Count) label='$label' sub='$sub' tmp=$tmp"
-    if ([string]$script:Settings.notifications.mode -eq 'toast') {
-        $folder = $null
-        $root = [string]$script:Settings.server.comfyRoot
-        if ($root) {
-            $cand = Join-Path $root "ComfyUI\output\$sub"
-            if (Test-Path $cand) { $folder = $cand }
-        }
-        if (-not $folder -and $tmp) { $folder = Split-Path $tmp }
-        $shown = Show-CompletionToast 'BrewTray - generation complete' "$label $sub $extra".Trim() $tmp $folder
-        if ($shown) {
-            Write-Log 'finished: toast shown'
-        } else {
-            Write-Log 'finished: toast failed - falling back to card/balloon'
-            if ($script:Settings.notifications.completionBalloon) {
-                Show-Balloon "Done: $label $sub $extra"
-                Write-Log 'finished: balloon fallback shown'
-            }
-            if ($script:Settings.notifications.completionPopup -and $tmp -and (Test-Path $tmp)) {
-                Show-Popup $tmp $label $sub $extra
-                Write-Log 'finished: popup fallback shown'
-            }
-        }
+    if ($script:Settings.notifications.completionPopup -and $tmp -and (Test-Path $tmp)) {
+        Show-Popup $tmp $label $sub $extra
+        Write-Log "finished: card shown"
     } else {
-        if ($script:Settings.notifications.completionBalloon) {
-            Show-Balloon "Done: $label $sub $extra"
-            Write-Log "finished: balloon shown"
-        }
-        if ($script:Settings.notifications.completionPopup -and $tmp -and (Test-Path $tmp)) {
-            Show-Popup $tmp $label $sub $extra
-            Write-Log "finished: popup shown"
-        } else {
-            Write-Log "finished: popup skipped (enabled=$($script:Settings.notifications.completionPopup) tmp-ok=$([bool]($tmp -and (Test-Path $tmp))))"
-        }
+        Write-Log "finished: card skipped (enabled=$($script:Settings.notifications.completionPopup) tmp-ok=$([bool]($tmp -and (Test-Path $tmp))))"
     }
 }
 
@@ -460,7 +375,7 @@ function Invoke-Poll {
             $hd = Get-Json "$def/history?max_items=5"
             if ($null -ne $hd) {
                 $script:ServerUrl = $def
-                Show-Balloon "Reconnected to ComfyUI on default port 8188."
+                Show-Transient "Reconnected to ComfyUI on default port 8188."
                 $h = $hd
             }
         }
@@ -582,15 +497,17 @@ function Update-JobStats {
     $ramT = [math]::Round($s.system.ram_total / 1GB, 1)
     $vramF = [math]::Round($s.devices[0].vram_free / 1GB, 1)
     $vramT = [math]::Round($s.devices[0].vram_total / 1GB, 1)
-    $script:JobStatsLabel.Text = "VRAM free $vramF / $vramT GB   ·   RAM free $ramF / $ramT GB"
+    $vramU = $vramT - $vramF
+    $ramU = $ramT - $ramF
+    $script:JobStatsLabel.Text = "VRAM in use $vramU / $vramT GB  |  RAM in use $ramU / $ramT GB"
 }
 
 function Invoke-FlushCache {
     if (Post-Json "$($script:ServerUrl)/free" '{"unload_models": true, "free_memory": true}') {
-        Show-Balloon 'Model cache flushed.'
+        Show-Transient 'Model cache flushed.'
         Write-Log 'cache: flushed'
     } else {
-        Show-Balloon 'Flush failed - is the server running?' 'Warning'
+        Show-Transient 'Flush failed - is the server running?' 'Warning'
     }
 }
 
@@ -640,7 +557,7 @@ function New-JobWindowForm {
     $statsLbl.Size = New-Object System.Drawing.Size(430, 30)
     $statsLbl.ForeColor = [System.Drawing.Color]::FromArgb(255, 200, 200, 200)
     $statsLbl.Font = New-Object System.Drawing.Font('Segoe UI', 8.5)
-    $statsLbl.Text = 'memory: —'
+    $statsLbl.Text = 'memory: ...'
     $statsLbl.Anchor = [System.Windows.Forms.AnchorStyles]::Bottom -bor [System.Windows.Forms.AnchorStyles]::Left
     $f.Controls.Add($statsLbl)
     $script:JobStatsLabel = $statsLbl
@@ -664,10 +581,12 @@ function New-JobWindowForm {
     $f.Add_FormClosing({
         param($s, $e)
         $e.Cancel = $true
-        $f.Visible = $false
-        if ($script:JobMoveDirty) { Save-JobBounds }
-        $script:Settings.progress.jobWindow = $false
-        Save-Settings
+        try { if ($script:JobWin) { $script:JobWin.Visible = $false } } catch { }
+        try {
+            if ($script:JobMoveDirty) { Save-JobBounds }
+            $script:Settings.progress.jobWindow = $false
+            Save-Settings
+        } catch { }
         if ($script:MiJobWin) { $script:MiJobWin.Checked = $false }
     })
     return $f
@@ -823,7 +742,7 @@ function New-ConfigForm {
         $script:Settings.server.startCommand = $tbCmd.Text.Trim()
         Save-Settings
         Write-Log "config: saved (url=$($script:Settings.server.url) root='$($script:Settings.server.comfyRoot)')"
-        Show-Balloon 'Server configuration saved.'
+        Show-Transient 'Server configuration saved.'
         $form.Close()
     })
     $form.Controls.Add($btnSave)
@@ -872,8 +791,6 @@ if ($SelfTest) {
     exit 1
 }
 
-Register-ToastProtocol
-
 # ---------- tray + menu ----------
 $script:Tray = New-Object System.Windows.Forms.NotifyIcon
 Set-TrayIcon 'offline'
@@ -905,9 +822,9 @@ $menu.Items.Add($miCfgSrv) | Out-Null
 $miStart = New-TI 'Start ComfyUI server'
 $miStart.add_Click({
     if (Start-ComfyServer) {
-        Show-Balloon 'Starting ComfyUI server...'
+        Show-Transient 'Starting ComfyUI server...'
     } else {
-        Show-Balloon 'No start configuration - use "Configure server..." first.' 'Warning'
+        Show-Transient 'No start configuration - use "Configure server..." first.' 'Warning'
     }
 })
 $menu.Items.Add($miStart) | Out-Null
@@ -923,9 +840,9 @@ $miStop.add_Click({
     $pids = @($pids | Sort-Object -Unique)
     if ($pids.Count -gt 0) {
         foreach ($p in $pids) { & taskkill /PID $p /F 2>$null | Out-Null }
-        Show-Balloon "ComfyUI stopped (port $port). BrewTray exiting..."
+        Show-Transient "ComfyUI stopped (port $port). BrewTray exiting..."
     } else {
-        Show-Balloon "No listener found on port $port."
+        Show-Transient "No listener found on port $port."
     }
     $t = New-Object System.Windows.Forms.Timer
     $t.Interval = 1200
@@ -947,9 +864,9 @@ $menu.Items.Add($miFlush) | Out-Null
 $miClear = New-TI 'Clear queue'
 $miClear.add_Click({
     if (Post-Json "$($script:ServerUrl)/queue" '{"clear": true}') {
-        Show-Balloon 'Pending queue cleared.'
+        Show-Transient 'Pending queue cleared.'
     } else {
-        Show-Balloon 'Clear failed - is the server running?' 'Warning'
+        Show-Transient 'Clear failed - is the server running?' 'Warning'
     }
 })
 $menu.Items.Add($miClear) | Out-Null
@@ -957,9 +874,9 @@ $menu.Items.Add($miClear) | Out-Null
 $miInterrupt = New-TI 'Interrupt current job'
 $miInterrupt.add_Click({
     if (Post-Json "$($script:ServerUrl)/interrupt" $null) {
-        Show-Balloon 'Interrupt sent.'
+        Show-Transient 'Interrupt sent.'
     } else {
-        Show-Balloon 'Interrupt failed - is the server running?' 'Warning'
+        Show-Transient 'Interrupt failed - is the server running?' 'Warning'
     }
 })
 $menu.Items.Add($miInterrupt) | Out-Null
@@ -995,16 +912,16 @@ $miPort.add_Click({
         if (Test-Server $script:ServerUrl) {
             $script:Online = $true
             Set-TrayIcon 'online'
-            Show-Balloon "Connected to port $p."
+            Show-Transient "Connected to port $p."
         } else {
             $script:Online = $false
             Set-TrayIcon 'offline'
             Set-Tooltip 'ComfyUI offline'
-            Show-Balloon "No ComfyUI responding on port $p." 'Warning'
+            Show-Transient "No ComfyUI responding on port $p." 'Warning'
         }
         Invoke-Poll
     } else {
-        Show-Balloon "Invalid port: $portText" 'Warning'
+        Show-Transient "Invalid port: $portText" 'Warning'
     }
 })
 $menu.Items.Add($miPort) | Out-Null
@@ -1018,37 +935,6 @@ $miPopup.CheckOnClick = $true
 $miPopup.Checked = [bool]$script:Settings.notifications.completionPopup
 $miPopup.add_Click({ $script:Settings.notifications.completionPopup = [bool]$miPopup.Checked; Save-Settings })
 $miNotif.DropDownItems.Add($miPopup) | Out-Null
-
-$script:ModeItems = @()
-$miModeToast = New-TI 'Windows toast (DND + notification center)'
-$miModeToast.Tag = 'toast'
-$miModeCard = New-TI 'Custom card popup'
-$miModeCard.Tag = 'card'
-$script:ModeItems = @($miModeToast, $miModeCard)
-foreach ($mi in $script:ModeItems) {
-    $mi.add_Click({
-        param($s, $ev)
-        $script:Settings.notifications.mode = [string]$s.Tag
-        Save-Settings
-        foreach ($x in $script:ModeItems) { $x.Checked = ([string]$x.Tag -eq [string]$s.Tag) }
-    })
-}
-$miModeToast.Checked = ([string]$script:Settings.notifications.mode -ne 'card')
-$miModeCard.Checked = ([string]$script:Settings.notifications.mode -eq 'card')
-$miNotif.DropDownItems.Add($miModeToast) | Out-Null
-$miNotif.DropDownItems.Add($miModeCard) | Out-Null
-$miNotif.DropDownItems.Add((New-Object System.Windows.Forms.ToolStripSeparator)) | Out-Null
-$miBalloon = New-TI 'Completion balloon'
-$miBalloon.CheckOnClick = $true
-$miBalloon.Checked = [bool]$script:Settings.notifications.completionBalloon
-$miBalloon.add_Click({ $script:Settings.notifications.completionBalloon = [bool]$miBalloon.Checked; Save-Settings })
-$miNotif.DropDownItems.Add($miBalloon) | Out-Null
-
-$miErr = New-TI 'Error alerts'
-$miErr.CheckOnClick = $true
-$miErr.Checked = [bool]$script:Settings.notifications.errorNotifications
-$miErr.add_Click({ $script:Settings.notifications.errorNotifications = [bool]$miErr.Checked; Save-Settings })
-$miNotif.DropDownItems.Add($miErr) | Out-Null
 
 $miDur = New-TI 'Popup duration'
 $script:durItems = @()
@@ -1085,7 +971,11 @@ $miExit = New-TI 'Exit'
 $miExit.add_Click({
     $script:Tray.Visible = $false
     $script:Tray.Dispose()
+    $script:PollTimer.Stop()
+    try { if ($script:JobWin -and -not $script:JobWin.IsDisposed) { $script:JobWin.Dispose() } } catch { }
+    try { if ($script:PopupForm -and -not $script:PopupForm.IsDisposed) { $script:PopupForm.Dispose() } } catch { }
     [System.Windows.Forms.Application]::Exit()
+    [Environment]::Exit(0)
 })
 $menu.Items.Add($miExit) | Out-Null
 

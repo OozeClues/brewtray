@@ -33,27 +33,26 @@ Double-click the icon to open the ComfyUI web UI in your browser.
 | **Interrupt current job** | `POST /interrupt` — stops the running job |
 | **Job window** | Shows/hides the floating job-queue window (visibility and position persist) |
 | **Change server port…** | Asks for a port number, saves it to settings, and reconnects |
-| **Notifications ▸** | Toggles: completion popup, completion balloon, error alerts, popup duration (4/8/15 s) — all saved instantly |
+| **Notifications** | Toggles: completion card popup, popup duration (1/5/15 s or stay) — saved instantly |
 | **Open settings folder** | Opens the folder containing `settings.json` |
 | **About** | Version + license info |
 | **Exit** | Quits BrewTray (server keeps running) |
 
-## Completion popups & notifications
+## Completion card
 
 When a queued job finishes successfully, BrewTray:
 
 1. Fetches the job's output images from `/history`,
-2. Shows a **balloon** (text: output name + folder) if `completionBalloon` is on,
-3. Shows a **floating popup** with the first image's thumbnail, its name, and folder, if `completionPopup` is on. The popup auto-hides after `popupSeconds` (default 8) and dismisses on click.
+2. Shows a **floating card** with the first image's thumbnail, its name, and folder, if `completionPopup` is on. The card auto-hides after `popupSeconds` (menu: 1 / 5 / 15 s, or stay until dismissed) and dismisses on click; **View** / **Folder** buttons open the image and its output directory.
 
-If a job **errors**, a warning balloon appears (if `errorNotifications` is on). Cancelled/interrupted jobs stay silent.
+If a job **errors**, it appears as a red row in the job window and in the log (no popup). Cancelled/interrupted jobs stay silent. Balloon notifications were removed entirely (they overlapped the card); OS toast notifications are deferred to the packaged v1.0 build — current Windows silently drops toasts from unpackaged apps without a registered identity.
 
 Popups only fire for jobs BrewTray saw enter the queue (or jobs already running when it connected) — it won't replay your entire history on startup.
 
 ## Server connection & ports
 
 - On startup BrewTray probes `server.url` (default `http://127.0.0.1:8188`).
-- **Auto-latch:** if the configured URL isn't responding but a ComfyUI *is* responding on the default port 8188, BrewTray latches onto 8188 and tells you via balloon. The same re-latch happens automatically if the connection drops mid-session.
+- **Auto-latch:** if the configured URL isn't responding but a ComfyUI *is* responding on the default port 8188, BrewTray latches onto 8188 and notes it in the tray tooltip. The same re-latch happens automatically if the connection drops mid-session.
 - **Custom port:** set `server.url` in `settings.json`, or use the tray's **Change server port…** item (saved to settings immediately).
 - **Start vs stop universality:** stop always kills the port listener, so it works no matter who started the server. Start resolves `startCommand` > `comfyRoot` (portable) > legacy `pythonPath`+`startScript`; with none configured the menu explains what to set. BrewTray never requires external setup scripts — lifecycle scripts that open/close the tray are optional integration.
 - Anything ComfyUI-compatible works — BrewTray only uses standard endpoints (`/queue`, `/history`, `/view`, `/free`, `/interrupt`) and doesn't care which models or workflows the server runs.
@@ -73,11 +72,11 @@ The floating job-queue window lists three kinds of rows:
 - **completed** — the last 30 finished jobs with status (success / error / cancelled),
   workflow label and finish time. Double-click a completed row to open its output image.
 
-The tray tooltip summarizes counts (`N pending, M running`). Completion popups and balloons
-fire from `/history` detection as before. If ComfyUI adds monitor-mode event broadcasting
+The tray tooltip summarizes counts (`N pending, M running`). The completion card
+fires from `/history` detection. If ComfyUI adds monitor-mode event broadcasting
 upstream, live per-step progress becomes a small websocket addition (roadmap v0.3).
 
-The window also shows a **memory line** (VRAM / RAM free vs total, refreshed from
+The window also shows a **memory line** (VRAM / RAM *in use* vs total, refreshed from
 `/system_stats`) with a **Clear cache** button beside it — the same `POST /free` action as
 the tray menu, for clearing model cache in context while watching memory pressure.
 
@@ -98,9 +97,7 @@ Stored next to `BrewTray.ps1` (created on first run from defaults). Every key is
   },
   "notifications": {
     "completionPopup": true,
-    "completionBalloon": true,
-    "errorNotifications": true,
-    "popupSeconds": 8
+    "popupSeconds": 5
   },
   "appearance": {
     "popupPosition": "bottom-right"
@@ -118,10 +115,7 @@ Stored next to `BrewTray.ps1` (created on first run from defaults). Every key is
 | `server.startCommand` | — | Full start-command override (`{port}`/`{root}`/`{python}` placeholders) |
 | `server.pythonPath` | — | Legacy: interpreter for the legacy start path |
 | `server.startScript` | — | Legacy: start script invoked with `--quiet` |
-| `notifications.completionPopup` | `true` | Floating popup with the finished image |
-| `notifications.completionBalloon` | `true` | Balloon on completion |
-| `notifications.errorNotifications` | `true` | Warning balloon on job errors |
-| `notifications.mode` | `toast` | `toast` = official Windows notification (image preview + View/Open-folder actions, DND-aware, notification-center history); `card` = the custom popup card (respects the popup/balloon toggles) |
+| `notifications.completionPopup` | `true` | Floating completion card with the finished image |
 | `notifications.popupSeconds` | `5` | Popup auto-hide delay in seconds; menu offers 1 / 5 / 15 s or **Stay until dismissed** (`0` = no auto-hide; click the popup to close it) |
 | `appearance.popupPosition` | `bottom-right` | `bottom-right` / `bottom-left` / `top-right` / `top-left` |
 | `appearance.jobWindowBounds` | — | Remembered job-window position/size |

@@ -32,9 +32,9 @@ onto whatever is running — such scripts are optional integration, not a depend
 ## Features
 
 - Tray icon with live online/offline state + queue tooltip
-- Completion notifications: **official Windows toast** with inline image preview, **View image** / **Open folder** actions (respects Do Not Disturb, recorded in the notification center) — or the **custom card popup** with View/Folder buttons and auto-hide (1/5/15 s or stay-until-dismissed); switch in Notifications ▸ menu
+- Completion **card popup** with the finished image, View / Folder buttons, click-elsewhere-to-dismiss, and auto-hide (1/5/15 s or stay-until-dismissed). OS toast notifications are deferred to the packaged v1.0 build (current Windows drops identity-less unpackaged toasts)
 - Floating job window — pending / running (inferred) / completed rows; double-click a completed row to open its image; position and visibility persist
-- Balloon notifications (completions, errors, actions) — every one toggleable
+- Action feedback (flush, clear, interrupt, port changes) as transient tray tooltips
 - Menu: Open UI · Start server · Stop server · Configure server · Flush cache · Clear queue · Interrupt · Job window · Change port
 - Persistent `settings.json` (toggles + port), live-editable from the menu
 - Piggyback integration: ComfyUI start/stop scripts can open/close it automatically
