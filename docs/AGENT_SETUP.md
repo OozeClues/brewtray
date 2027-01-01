@@ -25,6 +25,11 @@
    - `server.startScript` → the path to their start script (only if you keep a Python start script — see Step 2 Option A)
 3. Verify it starts: run `BrewTray.vbs`, confirm the tray icon appears (warm = server reachable, gray = not yet). Exit it again via the menu.
 
+> Note: BrewTray's own **Start** action is configurable independently of these scripts
+> (`server.comfyRoot` / `server.startCommand` in `settings.json`, or the tray's
+> **Configure server…** dialog). The scripts remain the recommended lifecycle owners
+> when you want headless start + tray piggyback, but BrewTray functions without them.
+
 ## Step 2 — Make the start script headless + launch the tray
 
 Pick whichever matches the user's setup.

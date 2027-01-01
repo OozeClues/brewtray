@@ -15,7 +15,8 @@
 #>
 param(
     [string]$ConfigDir = $PSScriptRoot,
-    [string]$ServerUrl = ""
+    [string]$ServerUrl = "",
+    [switch]$SelfTest
 )
 
 # ---------- STA guard (WinForms requires an STA thread) ----------
@@ -34,7 +35,7 @@ Add-Type -AssemblyName Microsoft.VisualBasic
 
 # ---------- single instance ----------
 $script:Mutex = New-Object System.Threading.Mutex($false, "Local\BrewTray_SingleInstance_v1")
-if (-not $script:Mutex.WaitOne(0)) { exit 0 }
+if (-not $SelfTest -and -not $script:Mutex.WaitOne(0)) { exit 0 }
 
 # ---------- settings ----------
 $script:ConfigDir = $ConfigDir
@@ -44,6 +45,8 @@ function Get-DefaultSettings {
     return [ordered]@{
         server = [ordered]@{
             url          = "http://127.0.0.1:8188"
+            comfyRoot    = ""
+            startCommand = ""
             pythonPath   = ""
             startScript  = ""
         }
@@ -356,6 +359,132 @@ function Invoke-Poll {
     Set-Tooltip "BrewTray - port $port - $pend pending"
 }
 
+# ---------- server start / configuration ----------
+function Start-ComfyServer {
+    $port = ([Uri]$script:ServerUrl).Port
+    $cmd  = [string]$script:Settings.server.startCommand
+    $root = [string]$script:Settings.server.comfyRoot
+    $py   = [string]$script:Settings.server.pythonPath
+    $ss   = [string]$script:Settings.server.startScript
+
+    if ($cmd) {
+        $cmd = $cmd.Replace('{port}', "$port").Replace('{root}', $root).Replace('{python}', $py)
+        Start-Process -FilePath 'cmd.exe' -ArgumentList @('/c', $cmd) -WindowStyle Hidden | Out-Null
+        Write-Log "start: ran custom command: $cmd"
+        return $true
+    }
+    $pyExe  = Join-Path $root 'python_embeded\python.exe'
+    $mainPy = Join-Path $root 'ComfyUI\main.py'
+    if ($root -and (Test-Path $pyExe) -and (Test-Path $mainPy)) {
+        $logOut = Join-Path $script:ConfigDir 'comfyui-server.log'
+        $logErr = Join-Path $script:ConfigDir 'comfyui-server.err.log'
+        Start-Process -FilePath $pyExe -ArgumentList @($mainPy, '--windows-standalone-build', '--port', "$port") `
+            -WorkingDirectory (Split-Path $mainPy) -WindowStyle Hidden `
+            -RedirectStandardOutput $logOut -RedirectStandardError $logErr | Out-Null
+        Write-Log "start: launched portable ComfyUI from $root (logs: $logOut)"
+        return $true
+    }
+    if ($py -and $ss -and (Test-Path $py) -and (Test-Path $ss)) {
+        Start-Process -FilePath $py -ArgumentList @("`"$ss`"", '--quiet') -WindowStyle Hidden | Out-Null
+        Write-Log "start: launched via legacy python+startScript"
+        return $true
+    }
+    Write-Log "start: no start configuration (set comfyRoot or startCommand in settings)"
+    return $false
+}
+
+function New-ConfigForm {
+    $form = New-Object System.Windows.Forms.Form
+    $form.Text = 'BrewTray - server configuration'
+    $form.FormBorderStyle = [System.Windows.Forms.FormBorderStyle]::FixedDialog
+    $form.MaximizeBox = $false; $form.MinimizeBox = $false
+    $form.StartPosition = [System.Windows.Forms.FormStartPosition]::CenterScreen
+    $form.TopMost = $true
+    $form.ClientSize = New-Object System.Drawing.Size(480, 230)
+    $form.BackColor = [System.Drawing.Color]::FromArgb(255, 246, 246, 246)
+
+    $lblPort = New-Object System.Windows.Forms.Label
+    $lblPort.Text = 'Port:'; $lblPort.Location = New-Object System.Drawing.Point(12, 16); $lblPort.AutoSize = $true
+    $form.Controls.Add($lblPort)
+    $tbPort = New-Object System.Windows.Forms.TextBox
+    $tbPort.Text = "$(([Uri]$script:ServerUrl).Port)"; $tbPort.Location = New-Object System.Drawing.Point(120, 12); $tbPort.Size = New-Object System.Drawing.Size(70, 25)
+    $form.Controls.Add($tbPort)
+
+    $lblRoot = New-Object System.Windows.Forms.Label
+    $lblRoot.Text = 'ComfyUI portable root:'; $lblRoot.Location = New-Object System.Drawing.Point(12, 52); $lblRoot.AutoSize = $true
+    $form.Controls.Add($lblRoot)
+    $tbRoot = New-Object System.Windows.Forms.TextBox
+    $tbRoot.Text = [string]$script:Settings.server.comfyRoot; $tbRoot.Location = New-Object System.Drawing.Point(120, 48); $tbRoot.Size = New-Object System.Drawing.Size(345, 25)
+    $form.Controls.Add($tbRoot)
+
+    $lblCmd = New-Object System.Windows.Forms.Label
+    $lblCmd.Text = 'Start command override (placeholders {port} {root} {python}):'
+    $lblCmd.Location = New-Object System.Drawing.Point(12, 88); $lblCmd.AutoSize = $true
+    $form.Controls.Add($lblCmd)
+    $tbCmd = New-Object System.Windows.Forms.TextBox
+    $tbCmd.Text = [string]$script:Settings.server.startCommand; $tbCmd.Location = New-Object System.Drawing.Point(12, 112); $tbCmd.Size = New-Object System.Drawing.Size(453, 56); $tbCmd.Multiline = $true
+    $form.Controls.Add($tbCmd)
+
+    $lblHint = New-Object System.Windows.Forms.Label
+    $lblHint.Text = 'Start order: command > portable root > legacy python+script. Stop is always port-based.'
+    $lblHint.Location = New-Object System.Drawing.Point(12, 176); $lblHint.AutoSize = $true
+    $lblHint.ForeColor = [System.Drawing.Color]::FromArgb(255, 110, 110, 110)
+    $form.Controls.Add($lblHint)
+
+    $btnSave = New-Object System.Windows.Forms.Button
+    $btnSave.Text = 'Save'; $btnSave.Location = New-Object System.Drawing.Point(290, 198); $btnSave.Size = New-Object System.Drawing.Size(85, 26)
+    $btnSave.add_Click({
+        $p = 0
+        if ([int]::TryParse($tbPort.Text.Trim(), [ref]$p) -and $p -ge 1 -and $p -le 65535) {
+            $h = ([Uri]$script:ServerUrl).Host
+            $script:Settings.server.url = "http://${h}:$p"
+            $script:ServerUrl = $script:Settings.server.url
+        }
+        $script:Settings.server.comfyRoot = $tbRoot.Text.Trim()
+        $script:Settings.server.startCommand = $tbCmd.Text.Trim()
+        Save-Settings
+        Write-Log "config: saved (url=$($script:Settings.server.url) root='$($script:Settings.server.comfyRoot)')"
+        Show-Balloon 'Server configuration saved.'
+        $form.Close()
+    })
+    $form.Controls.Add($btnSave)
+    $btnCancel = New-Object System.Windows.Forms.Button
+    $btnCancel.Text = 'Cancel'; $btnCancel.Location = New-Object System.Drawing.Point(383, 198); $btnCancel.Size = New-Object System.Drawing.Size(85, 26)
+    $btnCancel.add_Click({ $form.Close() })
+    $form.Controls.Add($btnCancel)
+    return $form
+}
+
+# ---------- self test (no UI): validate start path + config form ----------
+if ($SelfTest) {
+    Write-Log "selftest: begin"
+    try {
+        $f = New-ConfigForm
+        $f.Dispose()
+        Write-Log "selftest: config form constructs OK"
+    } catch {
+        Write-Log "selftest: config form FAILED: $($_.Exception.Message)"
+        exit 1
+    }
+    if (Test-Server $script:ServerUrl) {
+        Write-Log "selftest: server already online (start path not exercised)"
+        exit 0
+    }
+    if (-not (Start-ComfyServer)) {
+        Write-Log "selftest: Start-ComfyServer found no configuration"
+        exit 1
+    }
+    for ($i = 1; $i -le 60; $i++) {
+        Start-Sleep -Seconds 3
+        if (Test-Server $script:ServerUrl) {
+            Write-Log "selftest: server online after ~$($i * 3)s"
+            exit 0
+        }
+    }
+    Write-Log "selftest: server did not come online within 180s"
+    exit 1
+}
+
 # ---------- tray + menu ----------
 $script:Tray = New-Object System.Windows.Forms.NotifyIcon
 $script:Tray.Icon = $script:IconOffline
@@ -376,15 +505,20 @@ $menu.Items.Add($miOpen) | Out-Null
 $script:Tray.add_DoubleClick({ Start-Process $script:ServerUrl })
 $menu.Items.Add((New-Object System.Windows.Forms.ToolStripSeparator)) | Out-Null
 
+$miCfgSrv = New-TI 'Configure server...'
+$miCfgSrv.add_Click({
+    $f = New-ConfigForm
+    $f.ShowDialog() | Out-Null
+    $f.Dispose()
+})
+$menu.Items.Add($miCfgSrv) | Out-Null
+
 $miStart = New-TI 'Start ComfyUI server'
 $miStart.add_Click({
-    $py = [string]$script:Settings.server.pythonPath
-    $ss = [string]$script:Settings.server.startScript
-    if ($py -and (Test-Path $py) -and $ss -and (Test-Path $ss)) {
-        Start-Process -FilePath $py -ArgumentList @("`"$ss`"", '--quiet') -WindowStyle Hidden
-        Show-Balloon 'Starting ComfyUI (headless)...'
+    if (Start-ComfyServer) {
+        Show-Balloon 'Starting ComfyUI server...'
     } else {
-        Show-Balloon 'Start not configured: set server.pythonPath + server.startScript.' 'Warning'
+        Show-Balloon 'No start configuration - use "Configure server..." first.' 'Warning'
     }
 })
 $menu.Items.Add($miStart) | Out-Null

@@ -25,7 +25,8 @@ Double-click the icon to open the ComfyUI web UI in your browser.
 | Item | Action |
 |---|---|
 | **Open ComfyUI UI** | Opens the web UI in your default browser |
-| **Start ComfyUI server** | Runs your configured start script headless (`--quiet`); needs `server.pythonPath` + `server.startScript` in settings |
+| **Start ComfyUI server** | Runs your configured start action (see Server connection below); needs a start configuration |
+| **Configure server…** | Opens the server-config dialog: port, ComfyUI portable root, start-command override |
 | **Stop ComfyUI server** | Kills the server process listening on the connected port, then quits BrewTray |
 | **Flush model cache** | `POST /free {"unload_models": true, "free_memory": true}` — unloads cached models from VRAM/RAM without stopping the server |
 | **Clear queue** | `POST /queue {"clear": true}` — drops pending jobs (the running job is unaffected) |
@@ -53,6 +54,7 @@ Popups only fire for jobs BrewTray saw enter the queue (or jobs already running 
 - On startup BrewTray probes `server.url` (default `http://127.0.0.1:8188`).
 - **Auto-latch:** if the configured URL isn't responding but a ComfyUI *is* responding on the default port 8188, BrewTray latches onto 8188 and tells you via balloon. The same re-latch happens automatically if the connection drops mid-session.
 - **Custom port:** set `server.url` in `settings.json`, or use the tray's **Change server port…** item (saved to settings immediately).
+- **Start vs stop universality:** stop always kills the port listener, so it works no matter who started the server. Start resolves `startCommand` > `comfyRoot` (portable) > legacy `pythonPath`+`startScript`; with none configured the menu explains what to set. BrewTray never requires external setup scripts — lifecycle scripts that open/close the tray are optional integration.
 - Anything ComfyUI-compatible works — BrewTray only uses standard endpoints (`/queue`, `/history`, `/view`, `/free`, `/interrupt`) and doesn't care which models or workflows the server runs.
 
 ## Settings (`settings.json`)
@@ -84,8 +86,10 @@ Stored next to `BrewTray.ps1` (created on first run from defaults). Every key is
 | Key | Default | Meaning |
 |---|---|---|
 | `server.url` | `http://127.0.0.1:8188` | ComfyUI server address (host + port) |
-| `server.pythonPath` | — | Python interpreter for the tray's *Start server* action |
-| `server.startScript` | — | Start script invoked with `--quiet` |
+| `server.comfyRoot` | — | ComfyUI *portable* root; used to derive the start command |
+| `server.startCommand` | — | Full start-command override (`{port}`/`{root}`/`{python}` placeholders) |
+| `server.pythonPath` | — | Legacy: interpreter for the legacy start path |
+| `server.startScript` | — | Legacy: start script invoked with `--quiet` |
 | `notifications.completionPopup` | `true` | Floating popup with the finished image |
 | `notifications.completionBalloon` | `true` | Balloon on completion |
 | `notifications.errorNotifications` | `true` | Warning balloon on job errors |
