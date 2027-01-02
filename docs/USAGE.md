@@ -170,4 +170,5 @@ A copy-pasteable guide for wiring this into an automated setup (including LowAng
 
 - Repo layout: `BrewTray.ps1` (the whole tool), `BrewTray.vbs`/`.bat` (launchers), `install.bat` (copy to `C:\Utilities\BrewTray`, preserves `settings.json`), `settings.example.json`.
 - Development happens in the git repo; the runtime copy lives in the install folder. After changing the repo, re-run `install.bat`.
+- Automated tests: double-click `tests\run-tests.bat` (about 20 s). They run the real script against a fake ComfyUI, so your server, settings and clipboard are untouched. For scripts, `tests\run-tests.bat --no-pause` exits 0 on success and 1 on failure.
 - Test loop: `BrewTray.bat` (visible console for errors) → trigger a generation → watch popup/balloon → check `settings.json` persistence.
