@@ -157,6 +157,8 @@ $script:PendingIds = @()
 $script:PendingPrev = @()
 $script:RecentJobs = @()
 $script:JobPaths = @{}
+$script:JobMeta = @{}
+$script:LastRightRow = $null
 $script:JobWin = $null
 $script:JobList = $null
 $script:JobStatsLabel = $null
@@ -351,6 +353,46 @@ function Handle-Finished($id) {
     $viewUrl = "$($script:ServerUrl)/view?filename=$([uri]::EscapeDataString([string]$first.filename))&subfolder=$([uri]::EscapeDataString([string]$first.subfolder))&type=$([uri]::EscapeDataString([string]$first.type))"
     $tmp = Join-Path $env:TEMP "brewtray_$id.jpg"
     try { Invoke-WebRequest -Uri $viewUrl -OutFile $tmp -TimeoutSec 10 } catch { $tmp = $null }
+
+    # ---- job meta (prompt/seed/sampler) for the job window ----
+    $meta = @{ prompt = ''; negative = ''; seed = ''; steps = ''; cfg = ''; sampler = ''; scheduler = ''; res = ''; model = '' }
+    try {
+        $pd = $null
+        foreach ($x in @($entry.prompt)) {
+            if ($x -and $x.PSObject) {
+                foreach ($pv in $x.PSObject.Properties.Value) {
+                    if ($pv -and $pv.PSObject.Properties['class_type']) { $pd = $x; break }
+                }
+            }
+            if ($pd) { break }
+        }
+        if ($pd) {
+            foreach ($np in $pd.PSObject.Properties) {
+                $v = $np.Value
+                if (-not $v -or -not $v.inputs) { continue }
+                $ct = [string]$v.class_type
+                $inp = $v.inputs
+                if ($ct -match 'Sampler') {
+                    $meta.seed = [string]$inp.seed
+                    $meta.steps = [string]$inp.steps
+                    $meta.cfg = [string]$inp.cfg
+                    $meta.sampler = [string]$inp.sampler_name
+                    $meta.scheduler = [string]$inp.scheduler
+                    $posNode = $pd.PSObject.Properties[[string](@($inp.positive)[0])]
+                    if ($posNode -and $posNode.Value.inputs) { $meta.prompt = [string]$posNode.Value.inputs.text }
+                    $negNode = $pd.PSObject.Properties[[string](@($inp.negative)[0])]
+                    if ($negNode -and $negNode.Value.inputs) { $meta.negative = [string]$negNode.Value.inputs.text }
+                } elseif ($ct -eq 'EmptyLatentImage') {
+                    $meta.res = "$($inp.width)x$($inp.height)"
+                } elseif ($ct -eq 'UNETLoader' -or $ct -eq 'CheckpointLoaderSimple') {
+                    $m = $inp.unet_name
+                    if (-not $m) { $m = $inp.ckpt_name }
+                    if ($m) { $meta.model = [string]$m }
+                }
+            }
+        }
+    } catch { }
+    $script:JobMeta[$id] = $meta
 
     Add-RecentJob $id 'success' "$label $sub".Trim()
     $script:JobPaths[$id] = $viewUrl
@@ -577,6 +619,53 @@ function New-JobWindowForm {
             if ($path) { Start-Process $path }
         }
     })
+    $cms = New-Object System.Windows.Forms.ContextMenuStrip
+    foreach ($ci in @(
+            @{ key = 'prompt';   text = 'Copy prompt' },
+            @{ key = 'negative'; text = 'Copy negative prompt' },
+            @{ key = 'seed';     text = 'Copy seed' },
+            @{ key = 'sampler';  text = 'Copy sampler settings' },
+            @{ key = 'meta';     text = 'Copy all job meta' },
+            @{ key = 'id';       text = 'Copy job id' },
+            @{ key = 'url';      text = 'Copy image URL' })) {
+        $cmi = New-Object System.Windows.Forms.ToolStripMenuItem([string]$ci.text)
+        $cmi.Tag = [string]$ci.key
+        $cmi.add_Click({
+            param($s, $ev)
+            $sel = $script:JobList.SelectedItems
+            $row = $null
+            if ($sel.Count -ge 1) { $row = $sel[0] } else { $row = $script:LastRightRow }
+            if (-not $row) { return }
+            $id = [string]$row.Tag
+            $key = [string]$s.Tag
+            $text = ''
+            if ($key -eq 'id') { $text = $id }
+            elseif ($key -eq 'url') { $text = [string]$script:JobPaths[$id] }
+            else {
+                $meta = $script:JobMeta[$id]
+                if (-not $meta) { return }
+                switch ($key) {
+                    'prompt'   { $text = [string]$meta.prompt }
+                    'negative' { $text = [string]$meta.negative }
+                    'seed'     { $text = [string]$meta.seed }
+                    'sampler'  { $text = "seed $($meta.seed) | steps $($meta.steps) | cfg $($meta.cfg) | $($meta.sampler) / $($meta.scheduler) | $($meta.res) | $($meta.model)" }
+                    'meta'     { $text = "id: $id`nprompt: $($meta.prompt)`nnegative: $($meta.negative)`nseed: $($meta.seed)`nsteps: $($meta.steps) | cfg: $($meta.cfg) | sampler: $($meta.sampler) | scheduler: $($meta.scheduler)`nresolution: $($meta.res)`nmodel: $($meta.model)" }
+                }
+            }
+            if ($text) {
+                try { [System.Windows.Forms.Clipboard]::SetText($text) } catch { }
+                Show-Transient "Copied to clipboard: $([string]$s.Text)"
+            }
+        })
+        $cms.Items.Add($cmi) | Out-Null
+    }
+    $lv.ContextMenuStrip = $cms
+    $lv.Add_MouseDown({
+        param($s, $ev)
+        if ($ev.Button -eq [System.Windows.Forms.MouseButtons]::Right) {
+            $script:LastRightRow = $s.GetItemAt($ev.X, $ev.Y)
+        }
+    })
     $f.Add_Move({ $script:JobMoveDirty = $true })
     $f.Add_FormClosing({
         param($s, $e)
@@ -645,6 +734,12 @@ function Update-JobWindow {
         $it = New-Object System.Windows.Forms.ListViewItem([string]$j.status)
         $it.Tag = $j.id
         $lbl = [string]$j.label
+        $meta = $script:JobMeta[$j.id]
+        if ($meta -and $meta.prompt) {
+            $snip = [string]$meta.prompt
+            if ($snip.Length -gt 44) { $snip = $snip.Substring(0, 44) + '...' }
+            $lbl = "#$($meta.seed) | $snip"
+        }
         if (-not $lbl) { $lbl = ([string]$j.id).Substring(0, [Math]::Min(8, ([string]$j.id).Length)) }
         [void]$it.SubItems.Add($lbl)
         [void]$it.SubItems.Add('')

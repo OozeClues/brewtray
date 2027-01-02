@@ -70,7 +70,10 @@ The floating job-queue window lists three kinds of rows:
   an idle server is therefore invisible until it completes; per-step progress for external
   jobs is unavailable either way.
 - **completed** — the last 30 finished jobs with status (success / error / cancelled),
-  workflow label and finish time. Double-click a completed row to open its output image.
+  the **seed and a prompt snippet** used (full text available via right-click), and finish
+  time. Double-click a completed row to open its output image. Right-click a row for a
+  context menu: copy prompt, negative prompt, seed, sampler settings, all job meta,
+  job id, or the image URL to the clipboard.
 
 The tray tooltip summarizes counts (`N pending, M running`). The completion card
 fires from `/history` detection. If ComfyUI adds monitor-mode event broadcasting
