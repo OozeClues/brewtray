@@ -257,11 +257,13 @@ function Show-Popup($imgFile, $label, $sub, $extra) {
     $btnFolder.FlatStyle = [System.Windows.Forms.FlatStyle]::Flat
     $btnFolder.BackColor = [System.Drawing.Color]::FromArgb(255, 60, 60, 66)
     $btnFolder.ForeColor = [System.Drawing.Color]::FromArgb(255, 235, 235, 235)
+    $btnFolder.Tag = [string]$sub   # $sub itself is gone by the time the button is clicked
     $btnFolder.add_Click({
+        param($button, $ev)
         $dir = $null
         $root = [string]$script:Settings.server.comfyRoot
         if ($root) {
-            $cand = Join-Path $root "ComfyUI\output\$sub"
+            $cand = Join-Path $root "ComfyUI\output\$($button.Tag)"
             if (Test-Path $cand) { $dir = $cand }
         }
         if (-not $dir) { $dir = Split-Path $script:PopupImgFile }
@@ -332,20 +334,19 @@ function Handle-Finished($id) {
 
     $prefix = $null
     try {
-        foreach ($np in $entry.prompt.PSObject.Properties) {
-            $inp = $np.Value.inputs
-            if ($inp -and $inp.PSObject.Properties['filename_prefix']) { $prefix = $inp.filename_prefix; break }
+        # entry.prompt is an array: [number, id, nodes, extra, outputs]
+        foreach ($part in @($entry.prompt)) {
+            foreach ($np in $part.PSObject.Properties) {
+                $inp = $np.Value.inputs
+                if ($inp -and $inp.filename_prefix -is [string]) { $prefix = $inp.filename_prefix; break }
+            }
+            if ($prefix) { break }
         }
     } catch { }
     $label = 'Generation complete'
-    $sub = ''
-    if ($prefix) {
-        $parts = @($prefix -split '/')
-        if ($parts.Count -ge 2) {
-            $label = [string]$parts[-1]
-            $sub = ($parts[0..($parts.Count - 2)] -join '/')
-        } else { $label = [string]$parts[0] }
-    }
+    if ($prefix) { $label = [string]@($prefix -split '[\\/]')[-1] }
+    # The folder ComfyUI really saved to (the prefix may hold placeholders like %date%).
+    $sub = [string]$imgs[0].subfolder
     $extra = ''
     if ($imgs.Count -gt 1) { $extra = "(+$($imgs.Count - 1) more)" }
 
@@ -447,7 +448,6 @@ function Invoke-Poll {
         if ($script:SeenHistory.ContainsKey($id)) { continue }
         $script:SeenHistory[$id] = $true
         $script:RunningIds.Remove($id) | Out-Null
-        $script:RunningStep.Remove($id) | Out-Null
         $status = $null
         if ($p.Value.status) { $status = [string]$p.Value.status.status_str }
         if ($status -eq 'success' -or $status -eq 'error') {
@@ -1038,9 +1038,11 @@ foreach ($s in @(1, 5, 15, 0)) {
     $di.Tag = $s
     $di.Checked = ([int]$script:Settings.notifications.popupSeconds -eq $s)
     $di.add_Click({
-        $script:Settings.notifications.popupSeconds = [int]$di.Tag
+        # Use the clicked item, not $di: after the loop $di is always the last entry.
+        param($item, $ev)
+        $script:Settings.notifications.popupSeconds = [int]$item.Tag
         Save-Settings
-        foreach ($x in $script:durItems) { $x.Checked = ([int]$x.Tag -eq [int]$di.Tag) }
+        foreach ($x in $script:durItems) { $x.Checked = ([int]$x.Tag -eq [int]$item.Tag) }
     })
     $miDur.DropDownItems.Add($di) | Out-Null
     $script:durItems += $di
